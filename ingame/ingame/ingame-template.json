@@ -1,0 +1,184 @@
+{
+  "$schema": "ingame-template-schema",
+  "version": "2.0",
+
+  "meta": {
+    "id": "w_worldcup_2026",
+    "name": "大獎經典賽",
+    "type": "card-betting",
+    "platform": "star31",
+    "designDate": "2026-05-27"
+  },
+
+  "theme": {
+    "colors": {
+      "bg": "#305EEF",
+      "primary": "#1B88E1",
+      "primaryDark": "#26296D",
+      "accent": "#FFEA00",
+      "text": "#FFFFFF",
+      "textShadow": "#096DC8",
+      "popupBg": "rgba(0,0,0,0.8)",
+      "popupGradientStart": "#1B88E1",
+      "popupGradientEnd": "#2251A6",
+      "popupContentBg": "#26296D",
+      "popupBorder": "#FFE24A",
+      "popupBorderInner": "#1CFFFF",
+      "scrollbar": "rgba(255, 187, 42, 0.5)",
+      "danger": "#eb0000",
+      "fun": "#f7f40a",
+      "switchActive": "#1B88E1",
+      "switchListBg": "#26296D",
+      "bannerText": "#FFEA00"
+    },
+    "fonts": {
+      "primary": "\"noto sans tc\", \"noto sans\", \"微軟正黑體\", sans-serif",
+      "display": "\"Chiron GoRound TC\""
+    },
+    "themeCSS": "theme-worldcup.css"
+  },
+
+  "layout": {
+    "designWidth": 844,
+    "designHeight": 390,
+    "orientation": "landscape",
+    "aspectRatio": "16/9"
+  },
+
+  "screens": [
+    {
+      "id": "main",
+      "label": "主畫面",
+      "type": "frame",
+      "figmaName": "主畫面 1",
+      "variants": [
+        { "id": "main-allactive", "label": "主畫面 (全開)" },
+        { "id": "main-allended", "label": "主畫面 (全結束)" }
+      ]
+    },
+    {
+      "id": "popup-rules",
+      "label": "📋 活動說明",
+      "type": "popup",
+      "figmaName": null,
+      "trigger": "btn_question",
+      "cssClass": "question"
+    },
+    {
+      "id": "popup-record",
+      "label": "📊 查看結果",
+      "type": "popup",
+      "figmaName": null,
+      "trigger": "btn_result",
+      "cssClass": "record"
+    },
+    {
+      "id": "betpage-3",
+      "label": "投注畫面 (分組賽)",
+      "type": "popup",
+      "figmaName": "投注畫面1 1",
+      "trigger": "betbox_click",
+      "cssClass": "betpage"
+    },
+    {
+      "id": "betpage-2",
+      "label": "投注畫面 (淘汰賽)",
+      "type": "popup",
+      "figmaName": "投注畫面2 1",
+      "trigger": "betbox_click",
+      "cssClass": "betpage"
+    },
+    {
+      "id": "reward",
+      "label": "🏆 領獎畫面",
+      "type": "popup",
+      "figmaName": null,
+      "trigger": "auto",
+      "cssClass": "reward"
+    }
+  ],
+
+  "modules": {
+    "headerInfo": {
+      "enabled": true,
+      "items": [
+        {
+          "key": "itemAmount",
+          "label": "持有",
+          "icon": "ticket-1.png",
+          "valueId": "itemAmountDisplay"
+        }
+      ],
+      "countdown": {
+        "enabled": true,
+        "valueId": "countdownDisplay"
+      }
+    },
+
+    "selector": {
+      "enabled": true,
+      "type": "dropdown",
+      "label": "賽事階段",
+      "imagePrefix": "text_team",
+      "items": "dynamic"
+    },
+
+    "mainContent": {
+      "type": "swiper-cards",
+      "config": {
+        "slidesPerView": 3,
+        "centeredSlides": true,
+        "loop": true,
+        "navigation": true
+      }
+    },
+
+    "actionBar": {
+      "enabled": false
+    },
+
+    "popups": {
+      "rules": {
+        "title": "大獎經典賽",
+        "contentType": "html"
+      },
+      "record": {
+        "title": "我的押注",
+        "contentType": "table",
+        "columns": ["場次", "隊伍", "我的押注", "結果"]
+      }
+    }
+  },
+
+  "images": {
+    "background": "ingamebg.jpg",
+    "required": [
+      "ingamebg.jpg",
+      "switch_group_base.png",
+      "arrow_down.png",
+      "info_have.png",
+      "info_time.png",
+      "ticket-1.png",
+      "betbox_bg.png",
+      "betbox_bg_active.png",
+      "btn_bet.png",
+      "btn_result.png",
+      "btn_question.png",
+      "btn_close.png",
+      "btn_arrow_next.png",
+      "btn_arrow_prev.png",
+      "top_light.png",
+      "VS.png",
+      "win.png",
+      "icon_winlable.png"
+    ],
+    "optional": [
+      "btn_record.png"
+    ]
+  },
+
+  "_legacy": {
+    "configFile": "ingame-config.json",
+    "note": "舊格式回退：若此檔案無法讀取，系統會自動讀取 ingame-config.json"
+  }
+}

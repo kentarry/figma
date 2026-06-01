@@ -1,25 +1,11 @@
-export class VisualEditor {
-  static CONFIG = {
-    overlayNames: ['亮', 'win', '群組 56', '左右按鈕', 'body-bg', 'BG', '群組 44', '矩形 3', '總投組數', '總投注數'],
-    interactiveNames: [
-      '注意事項', '說明', '規則', 'btn_question',
-      'btn_result', '查看結果',
-      'btn_ok', '投注', '押注', 'betbtn',
-      'btn_betall', 'btn_reselect', 'betall', 'reselect',
-      'btn_close', 'close',
-      'switch', 'top_l', '切分組', '賽季', 'dropdown',
-      '下方__按鈕', '下方按鈕', '+'
-    ],
-    buttons: {
-      rules: ['注意事項', '活動說明', '規則說明', 'btn_question', 'btn__question', 'btn-question', 'rule', '?', '❓'],
-      bet: ['投注', '押注', 'btn_ok', 'betbtn'],
-      confirm: ['確定', '確認', 'btn_betall', 'betall'],
-      clear: ['重新選擇', '重選', 'btn_reselect', 'reselect'],
-      close: ['btn_close', 'close', '關閉', 'btn_back', 'btn-back'],
-      record: ['查看結果', '歷史紀錄', 'btn_result', 'btn__record', 'record']
-    }
-  };
+import { HistoryManager } from './editor/history-manager.js';
+import { DragManager } from './editor/drag-manager.js';
+import { LayerPicker } from './editor/layer-picker.js';
+import { CodeSync } from './editor/code-sync.js';
+import { ScreenManager } from './editor/screen-manager.js';
+import { WorldCupScreens } from './plugins/demos/world-cup/screens.js';
 
+export class VisualEditor {
   constructor(container) {
     this.container = container;
     this.iframe = document.getElementById('preview-iframe');
@@ -32,35 +18,37 @@ export class VisualEditor {
     this.onContentChange = null;
     this.onLoad = null;
 
-    // Drag state
-    this._dragState = null;
-    this._justDragged = false;
+    // Drag & resize manager
+    this._dragManager = new DragManager();
+    this._dragManager.onContentChange = () => { if (this.onContentChange) this.onContentChange(); };
+    this._dragManager.onSelectElement = (el) => this.selectElement(el);
 
     this.activeScope = 'class';
     this.editMode = false;
+    // Screen manager (generic Figma screen switching)
+    this._screenManager = new ScreenManager();
     this.currentScreen = 'main';
 
-    // Resolved screen names map
-    this.resolvedScreenNames = {
-      main: '主畫面 1',
-      bet1: '投注畫面1 1',
-      bet2: '投注畫面2 1'
-    };
-
     // Undo/Redo history
-    this._undoStack = [];
-    this._redoStack = [];
-    this._maxHistory = 50;
+    this._history = new HistoryManager(50);
 
     // Device preset
     this.currentDevice = { name: 'WIN 桌面', width: 1280, height: 720 };
 
     // Image error tracking
     this._imageErrors = [];
-    
-    // Interactions state
-    this._interactionsSetup = false;
-    this.config = JSON.parse(JSON.stringify(VisualEditor.CONFIG));
+
+    // Layer picker
+    this._layerPicker = new LayerPicker();
+    this._layerPicker.onSelectElement = (el) => this.selectElement(el);
+  }
+
+  /** Backward-compatible proxy – existing code reads/writes this.resolvedScreenNames transparently */
+  get resolvedScreenNames() {
+    return this._screenManager.resolvedScreenNames;
+  }
+  set resolvedScreenNames(val) {
+    this._screenManager.resolvedScreenNames = val;
   }
 
   loadCode(html, css) {
@@ -69,6 +57,128 @@ export class VisualEditor {
 
     const isFigmaMode = !html.includes('ingame__container');
     this.isFigmaMode = isFigmaMode;
+
+    let isWorldCup = true;
+    if (isFigmaMode) {
+      isWorldCup = false;
+      const fileKey = window.app?.state?.fileKey;
+      if (fileKey === 'tEJWXLBb2i2rNZ56HKJ26w') {
+        isWorldCup = true;
+      } else {
+        const parsedTree = window.app?.state?.parsedTree;
+        const checkNode = (node) => {
+          if (!node) return false;
+          const name = (node.name || '').toLowerCase();
+          if (name.includes('投注') || name.includes('世足') || name.includes('足球') || name.includes('預測')) return true;
+          if (node.children) return node.children.some(checkNode);
+          return false;
+        };
+        if (parsedTree && checkNode(parsedTree)) {
+          isWorldCup = true;
+        }
+      }
+    }
+    this.isWorldCup = isWorldCup;
+
+    let rulesTitle = '活動規則說明';
+    let rulesContentHTML = '';
+    let recordTitle = '歷史紀錄';
+    let recordContentHTML = '';
+    let storeTitle = '快速儲值';
+    let storeContentHTML = '';
+
+    if (isFigmaMode && !isWorldCup) {
+      const projectName = window.app?.state?.fileData?.name || '';
+      let cleanName = projectName.replace(/w\d+\s*/gi, '') // Remove w200053
+                                 .replace(/\[[^\]]+\]\s*/g, '') // Remove [明星3缺1]
+                                 .replace(/\d{4}\s*/g, '') // Remove 0422
+                                 .replace(/\(ingame\)/gi, '') // Remove (ingame)
+                                 .replace(/-Copy-/gi, '')
+                                 .trim();
+      if (!cleanName) cleanName = '活動遊戲';
+
+      this.cleanProjectName = cleanName;
+      rulesTitle = cleanName;
+      rulesContentHTML = `
+        <h3>活動時間</h3>
+        <div class="part">
+          <p>2026/06/01(一)12:00 ～ 2026/06/30(二)12:00止</p>
+        </div>
+        <h3>活動內容</h3>
+        <div class="part">
+          <ol class="list list-asterisk">
+            <li>於活動期間內參與指定遊戲或消費，即可獲得活動道具。</li>
+            <li>使用活動道具進行前進或抽獎，有機會獲得豐厚獎勵與金幣！</li>
+            <li>每次操作將會消耗對應數量的道具。</li>
+            <li>活動關卡及獎勵會根據活動進度而有所調整，請以實際遊戲內顯示為準。</li>
+            <li>明星3缺1與滿貫大亨擁有活動最終解釋權。</li>
+            <li>主辦方保有修改、暫停、取消及最終解釋本活動之權利。</li>
+          </ol>
+        </div>
+      `;
+
+      recordTitle = '歷史紀錄';
+      recordContentHTML = `
+        <table class="table table-full" style="width:100%; border-collapse: collapse; margin-top:10px;">
+          <thead>
+            <tr style="border-bottom: 2px solid rgba(255,255,255,0.2); text-align: left; height: 35px;">
+              <th>時間</th>
+              <th>動作</th>
+              <th>消耗</th>
+              <th>獲得獎勵</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr style="border-bottom: 1px solid rgba(255,255,255,0.1); height: 40px;">
+              <td>2026/06/01 12:00</td>
+              <td>擲骰子 1次</td>
+              <td>300 點</td>
+              <td><span style="color:#FFEA00;font-weight:600">金幣 x1,000</span></td>
+            </tr>
+            <tr style="border-bottom: 1px solid rgba(255,255,255,0.1); height: 40px;">
+              <td>2026/06/01 12:05</td>
+              <td>擲骰子 1次</td>
+              <td>300 點</td>
+              <td><span style="color:#FFEA00;font-weight:600">鑽石 x10</span></td>
+            </tr>
+            <tr style="border-bottom: 1px solid rgba(255,255,255,0.1); height: 40px;">
+              <td>2026/06/01 12:10</td>
+              <td>擲骰子 全部</td>
+              <td>3,000 點</td>
+              <td><span style="color:#FFEA00;font-weight:600">金幣 x15,000</span></td>
+            </tr>
+          </tbody>
+        </table>
+      `;
+
+      storeTitle = '快速儲值';
+      storeContentHTML = `
+        <div style="display:flex; flex-direction:column; gap:12px; margin-top:15px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; background:rgba(255,255,255,0.05); padding:12px 20px; border-radius:8px; border:1px solid rgba(255,255,255,0.1);">
+            <div>
+              <div style="font-weight:bold; font-size:1.1em; color:#fff;">金幣禮包 A</div>
+              <div style="font-size:0.9em; color:#aaa;">獲得 10,000 金幣</div>
+            </div>
+            <button style="background:#FFEA00; border:none; color:#000; font-weight:bold; padding:8px 16px; border-radius:6px; cursor:pointer;">NT$ 30</button>
+          </div>
+          <div style="display:flex; justify-content:space-between; align-items:center; background:rgba(255,255,255,0.05); padding:12px 20px; border-radius:8px; border:1px solid rgba(255,255,255,0.1);">
+            <div>
+              <div style="font-weight:bold; font-size:1.1em; color:#fff;">金幣禮包 B</div>
+              <div style="font-size:0.9em; color:#aaa;">獲得 50,000 金幣</div>
+            </div>
+            <button style="background:#FFEA00; border:none; color:#000; font-weight:bold; padding:8px 16px; border-radius:6px; cursor:pointer;">NT$ 150</button>
+          </div>
+          <div style="display:flex; justify-content:space-between; align-items:center; background:rgba(255,255,255,0.05); padding:12px 20px; border-radius:8px; border:1px solid rgba(255,255,255,0.1);">
+            <div>
+              <div style="font-weight:bold; font-size:1.1em; color:#fff;">超級大鑽石包</div>
+              <div style="font-size:0.9em; color:#aaa;">獲得 1,000 鑽石</div>
+            </div>
+            <button style="background:#FFEA00; border:none; color:#000; font-weight:bold; padding:8px 16px; border-radius:6px; cursor:pointer;">NT$ 300</button>
+          </div>
+        </div>
+      `;
+    }
+
     const figmaStylesheets = isFigmaMode ? `
 <link rel="stylesheet" href="/ingame-assets/style/css/master_v2.css" />
 <link rel="stylesheet" href="/ingame-assets/style/css/style.css" />
@@ -95,7 +205,7 @@ html, body {
   height: 100% !important;
   margin: 0 !important;
   padding: 0 !important;
-  overflow: hidden !important;
+  overflow: auto !important;
 }
 .ingame__popup--bg,
 .popup {
@@ -284,8 +394,9 @@ ${isFigmaMode ? `
 <div class="popup">
   <div class="popup__main popup-base question">
     <a class="btn-close" href="#"></a>
-    <h2>活動規則說明</h2>
-    <div class="main">
+    <h2 id="rulesPopupTitle">${isWorldCup ? '活動規則說明' : rulesTitle}</h2>
+    <div class="main" id="rulesPopupContent">
+      ${isWorldCup ? `
       <div class="part">
         <ol>
           <li>分組賽要猜哪個國家會是該組的第一名晉級。</li>
@@ -300,12 +411,14 @@ ${isFigmaMode ? `
           <li>獎金請在2026/7/29(三)11:59前領取，開啟此活動介面即可領獎。</li>
         </ol>
       </div>
+      ` : rulesContentHTML}
     </div>
   </div>
   <div class="popup__main popup-base record">
     <a class="btn-close" href="#"></a>
-    <h2>我的押注</h2>
-    <div class="main">
+    <h2>${isWorldCup ? '我的押注' : recordTitle}</h2>
+    <div class="main" id="recordPopupContent">
+      ${isWorldCup ? `
       <div class="part">
         <table class="table table-full" id="recordTable">
           <thead>
@@ -322,6 +435,14 @@ ${isFigmaMode ? `
           </tbody>
         </table>
       </div>
+      ` : recordContentHTML}
+    </div>
+  </div>
+  <div class="popup__main popup-base store">
+    <a class="btn-close" href="#"></a>
+    <h2>${storeTitle}</h2>
+    <div class="main" id="storePopupContent">
+      ${storeContentHTML}
     </div>
   </div>
 </div>
@@ -394,12 +515,17 @@ $(document).ready(function() {
     $('.gameswitch, .gameswitch__list').toggleClass('show');
   });
 
+  // 【修復 #7】切換賽季 → 同時更新上方 banner 文字
   $(document).on('click', '.switch__item', function() {
     $('.switch__item').removeClass('active');
     $(this).addClass('active');
     const src = $(this).find('img').attr('src');
     const alt = $(this).find('img').attr('alt');
     $('.gameswitch--active img').attr('src', src).attr('alt', alt);
+    // 更新 banner 文字為對應賽季名稱
+    if (alt) {
+      $('.game__banner p').text(alt + ' — 預測成功拿獎金');
+    }
     $('.gameswitch, .gameswitch__list').removeClass('show');
   });
 
@@ -442,6 +568,12 @@ $(document).ready(function() {
       $('#editorBetPageTitleImg').show();
       $('#editorBetPageTitleWords').hide();
     }
+
+    // 【修復 #5】強制更新 swiper 確保左右卡片正確顯示
+    setTimeout(function() {
+      if (g_betPredSwiper) g_betPredSwiper.update();
+      if (g_betGameSwiper) g_betGameSwiper.update();
+    }, 100);
   });
 
   // Knockout stage team click selection
@@ -450,10 +582,63 @@ $(document).ready(function() {
     $(this).addClass('swiper-slide-active').find('.betbox__nation').addClass('tw');
   });
 
-  // Bet Page: Clear button
+  // 【修復 #3】重新選擇 → 清除所有押注
   $(document).on('click', '.btn_betClear', function() {
-    $('.betNum').val('0');
-    $('.btn-reduce').addClass('off');
+    $('.betpage .betNum').val('0');
+    $('.betpage .btn-reduce').addClass('off');
+    // 淘汰賽：取消隊伍選擇
+    $('#betGameWrapper .swiper-slide').removeClass('swiper-slide-active');
+    // 視覺回饋
+    $(this).css('transform', 'scale(0.95)');
+    setTimeout(function() { $('.btn_betClear').css('transform', ''); }, 150);
+  });
+
+  // 【修復 #2】確定押注 → 送出押注
+  $(document).on('click', '.btn_betSure', function() {
+    var totalBets = 0;
+    // 收集分組賽投注
+    if ($('#betPredictBox').is(':visible')) {
+      $('#betPredictBox .swiper-slide:not(.swiper-slide-duplicate) .betNum').each(function() {
+        totalBets += parseInt($(this).val()) || 0;
+      });
+    }
+    // 收集淘汰賽投注
+    if ($('#betGameBox').is(':visible')) {
+      var $active = $('#betGameWrapper .swiper-slide.swiper-slide-active');
+      if ($active.length) {
+        totalBets += parseInt($active.find('.betNum').val()) || 0;
+      }
+    }
+
+    if (totalBets === 0) {
+      var $note = $('.betpage__note');
+      $note.css('color', '#ff4444').text('⚠ 請先輸入要投注的數量！');
+      setTimeout(function() { $note.css('color', '').text('請輸入要投注的數量'); }, 2000);
+      return;
+    }
+
+    // 按鈕效果
+    $(this).css({ transform: 'scale(0.95)', opacity: 0.7 });
+    var $btn = $(this);
+    setTimeout(function() {
+      $btn.css({ transform: '', opacity: '' });
+      // 更新持有數量
+      var cur = parseInt($('#itemAmountDisplay').text().replace(/,/g, '')) || 0;
+      var newAmt = Math.max(0, cur - totalBets);
+      var fmt = newAmt.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+      $('#itemAmountDisplay').text(fmt);
+      $('#betPageItemCount').text(fmt);
+      // 提示成功
+      var $note = $('.betpage__note');
+      $note.css('color', '#4cff4c').text('✓ 押注成功！共投注 ' + totalBets + ' 張');
+      setTimeout(function() {
+        $note.css('color', '').text('請輸入要投注的數量');
+        $('.betpage .betNum').val('0');
+        $('.betpage .btn-reduce').addClass('off');
+        $('.popup, .ingame__popup--bg, .popup__main').removeClass('show');
+        $('#mainBetNext, #mainBetPrev').show();
+      }, 1500);
+    }, 300);
   });
 
   // Bet Page: Add / Reduce buttons
@@ -496,7 +681,11 @@ $(document).ready(function() {
     }, 1200);
   });
 
-  // Add has-my-bet class to slides with myBets > 0
+  // 【修復 #6】確保持有數字可見
+  $('.gameinfo .info__userHave p.num').css({ 'position': 'relative', 'z-index': '2' });
+  $('.popup-bet .info__userHave p.num').css({ 'position': 'relative', 'z-index': '2' });
+
+  // 標記已投注的卡片
   setTimeout(function() {
     $('.gamemain-bet .swiper-slide').each(function() {
       var myBetText = $(this).find('.betbox__myBetNum p').text() || '';
@@ -513,11 +702,14 @@ $(document).ready(function() {
 </html>`;
 
     this.iframe.onload = () => {
-      this._interactionsSetup = false;
       this._tagElements();
       this._hideImagePlaceholders();
       this._resolveFigmaScreenNames();
       this._setupInteractions();
+      if (!this.isWorldCup) {
+        this._showCurrencyNumbers();
+        this._initNonWorldCupFeatures();
+      }
       if (this.currentScreen) {
         this.setScreen(this.currentScreen);
       }
@@ -605,249 +797,50 @@ $(document).ready(function() {
     console.log('[VisualEditor] Hid image placeholder elements');
   }
 
-  /** Dynamically resolve screen names in the Figma hierarchy */
+  /** Dynamically resolve screen names in the Figma hierarchy (delegates to ScreenManager) */
   _resolveFigmaScreenNames() {
     const doc = this._getDoc();
     if (!doc) return;
-
-    // Default fallback values
-    this.resolvedScreenNames = {
-      main: '主畫面 1',
-      bet1: '投注畫面1 1',
-      bet2: '投注畫面2 1'
-    };
-
-    const rootEl = doc.body.querySelector('[data-figma-name]');
-    if (rootEl) {
-      const topChildren = rootEl.querySelectorAll(':scope > [data-figma-name]');
-      if (topChildren.length > 0) {
-        const topList = Array.from(topChildren);
-        
-        // Find main screen: matches '主畫面' or case-insensitive synonyms
-        const mainEl = topList.find(el => {
-          const name = (el.getAttribute('data-figma-name') || '').toLowerCase();
-          return name.includes('主畫面') || name.includes('main') || name.includes('desktop') || name.includes('home');
-        });
-        if (mainEl) {
-          this.resolvedScreenNames.main = mainEl.getAttribute('data-figma-name');
-        }
-
-        // Find bet1 screen: matches '投注畫面1' or case-insensitive synonyms
-        const bet1El = topList.find(el => {
-          const name = (el.getAttribute('data-figma-name') || '').toLowerCase();
-          return name.includes('投注畫面1') || name.includes('bet1') || name.includes('predict');
-        });
-        if (bet1El) {
-          this.resolvedScreenNames.bet1 = bet1El.getAttribute('data-figma-name');
-        }
-
-        // Find bet2 screen: matches '投注畫面2' or case-insensitive synonyms
-        const bet2El = topList.find(el => {
-          const name = (el.getAttribute('data-figma-name') || '').toLowerCase();
-          return name.includes('投注畫面2') || name.includes('bet2') || name.includes('game');
-        });
-        if (bet2El) {
-          this.resolvedScreenNames.bet2 = bet2El.getAttribute('data-figma-name');
-        }
-
-        // Find question/popup screen: matches '彈窗', '說明', 'popup', 'question'
-        const questionEl = topList.find(el => {
-          const name = (el.getAttribute('data-figma-name') || '').toLowerCase();
-          return name.includes('彈窗') || name.includes('說明') || name.includes('popup') || name.includes('question') || name.includes('注意事項');
-        });
-        if (questionEl) {
-          this.resolvedScreenNames.question = questionEl.getAttribute('data-figma-name');
-        }
-      }
-    }
-    console.log('[VisualEditor] Dynamically resolved screen names:', this.resolvedScreenNames);
+    this._screenManager.resolveFigmaScreenNames(doc);
+    console.log('[VisualEditor] Delegated screen name resolution to ScreenManager:', this.resolvedScreenNames);
     
     // Fix overlapping decorative elements that block interactive buttons
     this._fixFigmaOverlays(doc);
   }
 
-  /** Fix Figma overlay issues and inject interactive UI elements */
+  /** Fix Figma overlay issues and inject interactive UI elements (delegates to ScreenManager) */
   _fixFigmaOverlays(doc) {
     if (!doc) return;
     if (this.isFigmaMode === false) return; // Skip in local HTML mode
-    
-    // Decorative/overlay element names that should not intercept clicks
-    const overlayNames = this.config.overlayNames || [];
-    
-    // Interactive element names that MUST receive clicks
-    const interactiveNames = this.config.interactiveNames || [];
-    
-    const allFigmaEls = doc.querySelectorAll('[data-figma-name]');
-    allFigmaEls.forEach(el => {
-      const fname = el.getAttribute('data-figma-name') || '';
-      const fnameLower = fname.toLowerCase();
-      
-      // Check if this is a large layout/container frame
-      const isContainer = fnameLower.includes('主畫面') || 
-                          fnameLower.includes('投注畫面') || 
-                          fnameLower.includes('page') ||
-                          el.classList.contains('page') ||
-                          (el.tagName.toLowerCase() === 'div' && (el.offsetWidth > 400 || el.offsetHeight > 400));
-      if (isContainer) {
-        el.style.pointerEvents = 'none';
-      }
 
-      // Check if this is a decorative overlay
-      if (overlayNames.some(n => fname === n || fnameLower === n.toLowerCase())) {
-        el.style.pointerEvents = 'none';
-      }
-      
-      // Ensure interactive elements can receive clicks
-      if (interactiveNames.some(n => fnameLower.includes(n.toLowerCase()))) {
-        el.style.pointerEvents = 'auto';
-        el.style.cursor = 'pointer';
-        const currentZ = parseInt(el.style.zIndex) || 0;
-        if (currentZ < 50) {
-          el.style.zIndex = '50';
-        }
+    const self = this;
+    this._screenManager.fixFigmaOverlays(doc, this.isFigmaMode, {
+      onAfterFix: (d) => {
+        // Attach DIRECT click handlers to key interactive elements
+        self._attachDirectHandlers(d);
+        // Inject +/- buttons onto betting card items
+        self._injectBetButtons(d);
       }
     });
     
-    // ── Attach DIRECT click handlers to key interactive elements ──
-    // This bypasses all event delegation issues from overlapping Figma layers
-    this._attachDirectHandlers(doc);
-    
-    // ── Inject +/- buttons onto betting card items ──
-    this._injectBetButtons(doc);
-
-    // ── Inject Swiper navigation arrows if missing (Figma mode) ──
-    this._injectSwiperNavigation(doc);
-    
-    console.log('[VisualEditor] Fixed overlay pointer-events, attached direct handlers, injected bet buttons, injected swiper nav');
+    console.log('[VisualEditor] Fixed overlay pointer-events, attached direct handlers, injected bet buttons');
   }
 
-  /** Attach direct click handlers to interactive elements so they work regardless of overlays */
+  /** Attach direct click handlers to interactive elements (delegates to ScreenManager) */
   _attachDirectHandlers(doc) {
     const self = this;
-    
-    // Helper to find elements by partial data-figma-name match
-    // Helper to find elements by partial data-figma-name match OR CSS class match
-    const findByName = (pattern) => {
-      const results = [];
-      const patternLower = pattern.toLowerCase();
-      // Search by data-figma-name
-      doc.querySelectorAll('[data-figma-name]').forEach(el => {
-        const fname = (el.getAttribute('data-figma-name') || '').toLowerCase();
-        if (fname.includes(patternLower)) results.push(el);
-      });
-      // Also search by CSS class (for local mode ASPX elements)
-      doc.querySelectorAll('[class]').forEach(el => {
-        if (results.includes(el)) return; // skip duplicates
-        const cls = (el.getAttribute('class') || '').toLowerCase();
-        if (cls.includes(patternLower)) results.push(el);
-      });
-      return results;
-    };
-    
-    // ── 說明 / 注意事項 button ──
-    const ruleButtons = [];
-    (this.config.buttons.rules || []).forEach(k => ruleButtons.push(...findByName(k)));
-    const uniqueRuleButtons = [...new Set(ruleButtons)];
-    uniqueRuleButtons.forEach(el => {
-      if (el._directHandler) return; // Prevent duplicate
-      el._directHandler = true;
-      el.style.pointerEvents = 'auto';
-      el.style.cursor = 'pointer';
-      el.style.zIndex = '100';
-      el.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        console.log('[VisualEditor] Direct: 注意事項/下方按鈕 clicked, name:', el.getAttribute('data-figma-name'));
-        self._showQuestionPopup(doc);
-      });
-    });
-    
-    // ── 查看結果 / btn_result button ──
-    const recordButtons = [];
-    (this.config.buttons.record || []).forEach(k => recordButtons.push(...findByName(k)));
-    const uniqueRecordButtons = [...new Set(recordButtons)];
-    uniqueRecordButtons.forEach(el => {
-      if (el._directHandler) return;
-      el._directHandler = true;
-      el.style.pointerEvents = 'auto';
-      el.style.cursor = 'pointer';
-      el.style.zIndex = '100';
-      el.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        console.log('[VisualEditor] Direct: btn_result clicked');
-        self._showRecordPopup(doc);
-      });
-    });
-    
-    // ── btn_close button ──
-    const closeButtons = [];
-    (this.config.buttons.close || []).forEach(k => closeButtons.push(...findByName(k)));
-    const uniqueCloseButtons = [...new Set(closeButtons)];
-    uniqueCloseButtons.forEach(el => {
-      if (el._directHandler) return;
-      el._directHandler = true;
-      el.style.pointerEvents = 'auto';
-      el.style.cursor = 'pointer';
-      el.style.zIndex = '100';
-      el.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        console.log('[VisualEditor] Direct: btn_close clicked');
+    this._screenManager.attachDirectHandlers(doc, {
+      onQuestion: (d) => self._showQuestionPopup(d),
+      onRecord: (d) => self._showRecordPopup(d),
+      onClose: (d) => {
         const targetScreen = self.resolvedScreenNames.main;
         const select = window.parent.document.getElementById('select-editor-screen');
         if (select) select.value = targetScreen;
         self.setScreen(targetScreen);
-      });
-    });
-    
-    // ── btn_betall / btn_betSure (確定押注) button ──
-    const confirmButtons = [];
-    (this.config.buttons.confirm || []).forEach(k => confirmButtons.push(...findByName(k)));
-    const uniqueConfirmButtons = [...new Set(confirmButtons)];
-    uniqueConfirmButtons.forEach(el => {
-      if (el._directHandler) return;
-      el._directHandler = true;
-      el.style.pointerEvents = 'auto';
-      el.style.cursor = 'pointer';
-      el.style.zIndex = '100';
-      el.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        console.log('[VisualEditor] Direct: btn_betall (確認) clicked');
-        self._handleBetConfirm();
-      });
-    });
-    
-    // ── btn_reselect / btn_betClear (重新選擇) button ──  
-    const resetButtons = [];
-    (this.config.buttons.clear || []).forEach(k => resetButtons.push(...findByName(k)));
-    const uniqueResetButtons = [...new Set(resetButtons)];
-    uniqueResetButtons.forEach(el => {
-      if (el._directHandler) return;
-      el._directHandler = true;
-      el.style.pointerEvents = 'auto';
-      el.style.cursor = 'pointer';
-      el.style.zIndex = '100';
-      el.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        console.log('[VisualEditor] Direct: btn_reselect (重新選擇) clicked');
-        self._handleBetClear(doc);
-      });
-    });
-
-    // ── betbox__BetBtn (投注 button on main cards) ── for local mode
-    doc.querySelectorAll('.betbox__BetBtn').forEach(el => {
-      if (el._directHandler) return;
-      el._directHandler = true;
-      el.style.pointerEvents = 'auto';
-      el.style.cursor = 'pointer';
-      el.style.zIndex = '100';
-      el.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        console.log('[VisualEditor] Direct: betbox__BetBtn clicked');
+      },
+      onConfirm: () => self._handleBetConfirm(),
+      onClear: (d) => self._handleBetClear(d),
+      onBetClick: (el, e) => {
         // Determine group vs knockout from card title image
         const card = el.closest('.betbox') || el.closest('.swiper-slide');
         let isGroup = true;
@@ -868,112 +861,25 @@ $(document).ready(function() {
         const select = window.parent.document.getElementById('select-editor-screen');
         if (select) select.value = targetScreen;
         self.setScreen(targetScreen);
-      });
+      }
     });
   }
 
-  /** Clean up any previously injected UI elements from betting cards.
-   *  The Figma design's own images already contain the +/- visuals,
-   *  so we do NOT inject additional buttons or overlays. */
+  /** Clean up any previously injected UI elements from betting cards (delegates to WorldCupScreens). */
   _injectBetButtons(doc) {
-    // Remove any previously injected elements (from earlier code versions)
-    doc.querySelectorAll('.injected-bet-btn, .injected-overlay-btn, .injected-minus-cover, .injected-minus-bar').forEach(el => el.remove());
-  }
-
-  /** Inject Swiper navigation arrow buttons if they're missing in Figma mode */
-  _injectSwiperNavigation(doc) {
-    if (!doc || !this.isFigmaMode) return;
-
-    // Check if main bet swiper container exists
-    const swiperContainer = doc.querySelector('.gamemain-bet') || doc.querySelector('.swiper-container');
-    if (!swiperContainer) {
-      // Try Figma-generated elements that look like a swiper area
-      const mainScreen = doc.querySelector('[data-figma-name*="主畫面"]');
-      if (!mainScreen) return;
-    }
-
-    // Check for existing navigation elements
-    const existingNext = doc.querySelector('#mainBetNext, .swiper-button-next');
-    const existingPrev = doc.querySelector('#mainBetPrev, .swiper-button-prev');
-    
-    // Also check for Figma-rendered arrow image elements
-    const arrowElements = Array.from(doc.querySelectorAll('[data-figma-name]')).filter(el => {
-      const name = (el.getAttribute('data-figma-name') || '').toLowerCase();
-      return name.includes('btn_arrow') || name.includes('arrow') || name.includes('左右按鈕');
-    });
-
-    // Make sure arrow elements are visible (they might be hidden due to 403 image errors)
-    arrowElements.forEach(el => {
-      if (el.style.display === 'none') {
-        el.style.display = '';
-      }
-      // Apply local fallback image if background-image is missing or broken
-      const computed = doc.defaultView?.getComputedStyle(el);
-      const bgImg = computed?.backgroundImage || el.style.backgroundImage || '';
-      const name = (el.getAttribute('data-figma-name') || '').toLowerCase();
-      if (!bgImg || bgImg === 'none' || bgImg.includes('undefined')) {
-        if (name.includes('next') || name.includes('right')) {
-          el.style.backgroundImage = "url('/ingame-assets/images/btn_arrow_next.png')";
-          el.style.backgroundSize = 'contain';
-          el.style.backgroundRepeat = 'no-repeat';
-          el.style.backgroundPosition = 'center';
-        } else if (name.includes('prev') || name.includes('left')) {
-          el.style.backgroundImage = "url('/ingame-assets/images/btn_arrow_prev.png')";
-          el.style.backgroundSize = 'contain';
-          el.style.backgroundRepeat = 'no-repeat';
-          el.style.backgroundPosition = 'center';
-        }
-      }
-      // Ensure they're clickable
-      el.style.pointerEvents = 'auto';
-      el.style.cursor = 'pointer';
-      el.style.zIndex = '50';
-    });
-
-    // If no navigation exists at all, inject Swiper nav buttons
-    if (!existingNext && !existingPrev && arrowElements.length === 0) {
-      const container = swiperContainer || doc.querySelector('[data-figma-name*="主畫面"]');
-      if (!container) return;
-
-      const navNext = doc.createElement('div');
-      navNext.id = 'mainBetNext';
-      navNext.className = 'swiper-button-next injected-nav';
-      navNext.style.cssText = `
-        position: absolute; right: 10px; top: 50%; transform: translateY(-50%);
-        width: 40px; height: 80px; z-index: 100; cursor: pointer; pointer-events: auto;
-        background: url('/ingame-assets/images/btn_arrow_next.png') center/contain no-repeat;
-      `;
-
-      const navPrev = doc.createElement('div');
-      navPrev.id = 'mainBetPrev';
-      navPrev.className = 'swiper-button-prev injected-nav';
-      navPrev.style.cssText = `
-        position: absolute; left: 10px; top: 50%; transform: translateY(-50%);
-        width: 40px; height: 80px; z-index: 100; cursor: pointer; pointer-events: auto;
-        background: url('/ingame-assets/images/btn_arrow_prev.png') center/contain no-repeat;
-      `;
-
-      container.style.position = container.style.position || 'relative';
-      container.appendChild(navNext);
-      container.appendChild(navPrev);
-      console.log('[VisualEditor] Injected Swiper navigation arrows');
-    }
-
-    console.log('[VisualEditor] Swiper navigation check complete, arrow elements found:', arrowElements.length);
+    WorldCupScreens.injectBetButtons(doc);
   }
 
   _setupInteractions() {
     const iframeDoc = this._getDoc();
     if (!iframeDoc) return;
-    if (this._interactionsSetup) return;
-    this._interactionsSetup = true;
 
     // ── Hover highlight ──
     iframeDoc.addEventListener('mouseover', (e) => {
       if (!this.editMode) return;
-      if (this._dragState) return;
+      if (this._dragManager.hasDragState) return;
       const el = e.target;
-      if (this._isEditorElement(el)) return;
+      if (LayerPicker.isEditorElement(el)) return;
       if (el === iframeDoc.body || el === iframeDoc.documentElement) return;
       iframeDoc.querySelectorAll('[data-editor-hover]').forEach(n => n.removeAttribute('data-editor-hover'));
       el.setAttribute('data-editor-hover', '');
@@ -981,7 +887,7 @@ $(document).ready(function() {
 
     iframeDoc.addEventListener('mouseout', (e) => {
       if (!this.editMode) return;
-      if (this._dragState) return;
+      if (this._dragManager.hasDragState) return;
       e.target.removeAttribute('data-editor-hover');
     });
 
@@ -993,7 +899,7 @@ $(document).ready(function() {
         if (e.target && e.target.tagName === 'INPUT') return;
         // In browse mode, still allow selecting Figma elements to show properties
         const el = e.target;
-        if (el && el.closest && el.closest('[data-figma-name]') && !this._isEditorElement(el)) {
+        if (el && el.closest && el.closest('[data-figma-name]') && !LayerPicker.isEditorElement(el)) {
           // Find the nearest element with data-figma-name
           const figmaEl = el.hasAttribute('data-figma-name') ? el : el.closest('[data-figma-name]');
           if (figmaEl && figmaEl !== iframeDoc.body) {
@@ -1007,11 +913,11 @@ $(document).ready(function() {
       if (el.classList.contains('editor-drag-resize-handle')) {
         e.preventDefault();
         e.stopPropagation();
-        this._startResize(el, e);
+        this._dragManager.startResize(el, e, iframeDoc, this.selectedElement, () => this._saveUndoState());
         return;
       }
 
-      if (this._isEditorElement(el)) return;
+      if (LayerPicker.isEditorElement(el)) return;
       if (el === iframeDoc.body || el === iframeDoc.documentElement) return;
 
       // ── Skip interactive elements in edit mode so click handlers still fire ──
@@ -1047,14 +953,16 @@ $(document).ready(function() {
       if (this.selectedElement) {
         if (this.selectedElement === el || this.selectedElement.contains(el)) {
           // Always keep the current selection and start drag when clicking inside it
-          this._startDrag(this.selectedElement, e);
+          this._dragManager.activeScope = this.activeScope;
+          this._dragManager.startDrag(this.selectedElement, e, iframeDoc, () => this._saveUndoState());
           return;
         }
       }
 
       if (el.hasAttribute('data-editor-selected') || el.closest('[data-editor-selected]')) {
         const dragTarget = el.hasAttribute('data-editor-selected') ? el : el.closest('[data-editor-selected]');
-        this._startDrag(dragTarget, e);
+        this._dragManager.activeScope = this.activeScope;
+        this._dragManager.startDrag(dragTarget, e, iframeDoc, () => this._saveUndoState());
         return;
       }
 
@@ -1063,6 +971,11 @@ $(document).ready(function() {
 
     // ── Click navigation (works in BOTH edit and browse mode) ──
     iframeDoc.addEventListener('click', (e) => {
+      // In edit mode, do not trigger browse-mode features or navigation
+      if (this.editMode) {
+        return;
+      }
+
       // 1. In local browse mode, do not intercept clicks, let the page run normally!
       if (!this.isFigmaMode && !this.editMode) {
         return;
@@ -1074,8 +987,8 @@ $(document).ready(function() {
       }
 
       // Skip if we just finished dragging (edit mode drag-and-drop)
-      if (this._justDragged) {
-        this._justDragged = false;
+      if (this._dragManager.justDragged) {
+        this._dragManager.justDragged = false;
         return;
       }
 
@@ -1114,32 +1027,32 @@ $(document).ready(function() {
         stageDropdown: ['switch', 'top_l', '切分組', '賽季', 'dropdown'],
         confirm: ['betall', 'btn_betall', 'btn__betall', '確定押注', '確定投注', '確認', 'btn_betsure', 'btn_okpng', 'btn_ok.png'],
         clear: ['reselect', 'btn_reselect', 'btn__reselect', '重新選擇', '重新', 'btn_betclear', 'btn_reselectpng'],
-        close: ['btn_close', 'btn__close', 'close', '關閉']
+        close: ['btn_close', 'btn__close', 'close', '關閉'],
+        buy: ['btn_buy', 'btn__buy', 'buy', '快速儲值', '儲值', '購買', 'btn_buypng'],
+        rollOne: ['btn_sel1', 'btn__sel1', '骰1次', '擲骰子', '骰一次', 'btn_sel1png'],
+        rollAll: ['btn_sel2', 'btn__sel2', '骰全部', '骰全部次', 'btn_sel2png'],
       };
 
       // Find the deepest interactive element among all elements at the click point
       let deepInteractive = null;
       let deepInteractiveType = null;
-
-      // Determine the main screen element to filter out its children when on a popup
-      const _currentScreenForFilter = this.currentScreen || '';
-      const _isOnPopupScreen = _currentScreenForFilter.includes('投注') ||
-                               _currentScreenForFilter.includes('betpage') ||
-                               _currentScreenForFilter === this.resolvedScreenNames.bet1 ||
-                               _currentScreenForFilter === this.resolvedScreenNames.bet2;
-      let _mainScreenEl = null;
-      if (_isOnPopupScreen && iframeDoc) {
-        _mainScreenEl = iframeDoc.querySelector('[data-figma-name*="主畫面"]');
+      
+      // Debug: log all elements and their figma-names at click point
+      if (!this.editMode) {
+        const debugNames = _allElementsAtPoint
+          .filter(el => el !== iframeDoc.body && el !== iframeDoc.documentElement)
+          .slice(0, 10)
+          .map(el => {
+            const fn = el.getAttribute('data-figma-name') || '';
+            const cn = typeof el.className === 'string' ? el.className : '';
+            return `[${el.tagName}] figma="${fn}" class="${cn.substring(0, 50)}"`;
+          });
+        console.log('[VisualEditor] Click at (' + e.clientX + ',' + e.clientY + ') ' + debugNames.length + ' elements: ' + debugNames.join(' | '));
       }
-
+      
       for (const el of _allElementsAtPoint) {
         if (el === iframeDoc.body || el === iframeDoc.documentElement) continue;
         if (!isElementVisible(el)) continue; // Skip hidden elements
-
-        // When on a popup screen (betting), skip elements that belong to the main screen DOM tree
-        if (_isOnPopupScreen && _mainScreenEl && _mainScreenEl.contains(el) && !el.closest('[data-figma-name*="投注"]')) {
-          continue;
-        }
         const fname = (el.getAttribute('data-figma-name') || '').toLowerCase();
         const className = typeof el.className === 'string' ? el.className.toLowerCase() : '';
         const id = (el.id || '').toLowerCase();
@@ -1192,16 +1105,25 @@ $(document).ready(function() {
           this._handleBetClose();
           return;
         }
-        if (deepInteractiveType === 'bet') {
+        if (deepInteractiveType === 'buy') {
           e.preventDefault();
           e.stopPropagation();
-          console.log('[VisualEditor] Deep detect: 投注 clicked');
-          const targetScreen = this.resolvedScreenNames.bet1 || '投注畫面1 1';
-          const select = window.parent.document.getElementById('select-editor-screen');
-          if (select) {
-            select.value = targetScreen;
-          }
-          this.setScreen(targetScreen);
+          console.log('[VisualEditor] Deep detect: 快速儲值 clicked');
+          this._showStorePopup(iframeDoc);
+          return;
+        }
+        if (deepInteractiveType === 'rollOne') {
+          e.preventDefault();
+          e.stopPropagation();
+          console.log('[VisualEditor] Deep detect: 骰1次 clicked');
+          this._handleRoll(1);
+          return;
+        }
+        if (deepInteractiveType === 'rollAll') {
+          e.preventDefault();
+          e.stopPropagation();
+          console.log('[VisualEditor] Deep detect: 骰全部 clicked');
+          this._handleRoll(10);
           return;
         }
       }
@@ -1271,7 +1193,14 @@ $(document).ready(function() {
           if (!isFromPlusMinus) {
             e.preventDefault();
             e.stopPropagation();
-            this._startInlineEdit(e.target, true, false, '');
+            const newVal = prompt('請輸入投注數量：', clickedText);
+            if (newVal !== null) {
+              const numStr = newVal.trim();
+              if (/^\d+$/.test(numStr)) {
+                e.target.textContent = numStr;
+                if (this.onContentChange) this.onContentChange();
+              }
+            }
             return;
           }
         }
@@ -1362,23 +1291,15 @@ $(document).ready(function() {
 
       // ── Handle 說明/規則/查看結果 button (figma-name + text + position, any screen) ──
       {
-        // When on betting popup, skip if clicked element belongs to main screen subtree (click-through prevention)
-        const _curScreen = this.currentScreen || '';
-        const _onBetPopup = _curScreen.includes('投注') || _curScreen.includes('betpage') ||
-                            _curScreen === this.resolvedScreenNames.bet1 || _curScreen === this.resolvedScreenNames.bet2;
-        const _mainEl = _onBetPopup ? iframeDoc.querySelector('[data-figma-name*="主畫面"]') : null;
-        const _isFromMainScreen = _mainEl && _mainEl.contains(e.target) && !e.target.closest('[data-figma-name*="投注"]');
-
         const info = _collectAncestorInfo(e.target, 8);
         const chain = info.chain;
 
         // 說明/規則 button (includes 注意事項 from Figma naming)
-        if (!_isFromMainScreen &&
-            (chain.includes('說明') || chain.includes('規則') || chain.includes('question') ||
+        if (chain.includes('說明') || chain.includes('規則') || chain.includes('question') ||
             chain.includes('btn_question') || chain.includes('btn__question') || chain.includes('btn-question') || chain.includes('注意事項') ||
             chain.includes('?') || chain.includes('❓') ||
             info.textChain.includes('?') || info.textChain.includes('❓') ||
-            info.textChain.includes('說明') || info.textChain.includes('規則'))) {
+            info.textChain.includes('說明') || info.textChain.includes('規則')) {
           e.preventDefault();
           e.stopPropagation();
           console.log('[VisualEditor] 說明/注意事項 button clicked, showing popup');
@@ -1387,9 +1308,8 @@ $(document).ready(function() {
         }
 
         // 查看結果 button
-        if (!_isFromMainScreen &&
-            (chain.includes('結果') || chain.includes('record') || chain.includes('btn_result') || chain.includes('btn__result') || chain.includes('btn_record') || chain.includes('btn__record') ||
-            info.textChain.includes('結果') || info.textChain.includes('查看'))) {
+        if (chain.includes('結果') || chain.includes('record') || chain.includes('btn_result') || chain.includes('btn__result') || chain.includes('btn_record') || chain.includes('btn__record') ||
+            info.textChain.includes('結果') || info.textChain.includes('查看')) {
           e.preventDefault();
           e.stopPropagation();
           console.log('[VisualEditor] 查看結果 button clicked, showing popup');
@@ -1406,7 +1326,20 @@ $(document).ready(function() {
         if (isNumericNode || isMyBetNode) {
           e.preventDefault();
           e.stopPropagation();
-          this._startInlineEdit(e.target, true, isMyBetNode, clickedText);
+          let initialVal = clickedText;
+          if (isMyBetNode) { initialVal = clickedText.match(/\d+/)[0]; }
+          const newVal = prompt('請輸入數量：', initialVal);
+          if (newVal !== null) {
+            const numStr = newVal.trim();
+            if (/^\d+$/.test(numStr)) {
+              if (isNumericNode) {
+                e.target.textContent = numStr;
+              } else {
+                e.target.textContent = clickedText.includes(':') ? `我已投注:${numStr}` : `我已投注 ${numStr}`;
+              }
+              if (this.onContentChange) this.onContentChange();
+            }
+          }
           return;
         }
       }
@@ -1649,11 +1582,15 @@ $(document).ready(function() {
             box-shadow: 0 4px 12px rgba(0,0,0,0.5);
           `;
           
-          const stages = [
+          const stages = this.isWorldCup ? [
             { name: '分組賽', file: 'text_team1.png' },
             { name: '32強', file: 'text_team2.png' },
             { name: '16強', file: 'text_team3.png' },
             { name: '冠軍決賽', file: 'text_team7.png' }
+          ] : [
+            { name: '第一季', file: 'season1.png' },
+            { name: '第二季', file: 'season2.png' },
+            { name: '第三季', file: 'season3.png' }
           ];
           
           stages.forEach(st => {
@@ -1674,8 +1611,14 @@ $(document).ready(function() {
               ev.stopPropagation();
               menu.style.display = 'none';
               
-              // Find the image element inside the stage dropdown group
-              const imgEl = figmaEl.querySelector('img') || figmaEl.querySelector('[class*="text_team"]') || figmaEl.querySelector('[class*="text-team"]');
+              // Find the image element inside the stage dropdown group (avoid background base and arrow)
+              const imgEl = figmaEl.querySelector('[data-figma-name*="text_team"]') || 
+                            figmaEl.querySelector('[data-figma-name*="text-team"]') || 
+                            figmaEl.querySelector('[data-figma-name*="team"]') ||
+                            figmaEl.querySelector('img:not([src*="base"]):not([src*="arrow"])') ||
+                            figmaEl.querySelector('img') || 
+                            figmaEl.querySelector('[class*="text_team"]') || 
+                            figmaEl.querySelector('[class*="text-team"]');
               if (imgEl) {
                 let currentSrc = imgEl.src || '';
                 if (currentSrc) {
@@ -1684,6 +1627,33 @@ $(document).ready(function() {
                   imgEl.src = parts.join('/');
                 }
               }
+              // Also update any header text elements containing season keywords in their text
+              // or figma-names like "名稱", "標題", "banner", "title"
+              const headerEl = iframeDoc.querySelector('[data-figma-name*="名稱"]') || 
+                               iframeDoc.querySelector('[data-figma-name*="標題"]') ||
+                               iframeDoc.querySelector('[data-figma-name*="title"]') ||
+                               iframeDoc.querySelector('[data-figma-name*="banner"]') ||
+                               iframeDoc.querySelector('.game__banner p');
+              if (headerEl) {
+                let txt = headerEl.textContent || '';
+                if (txt) {
+                  const stageKeywords = ['分組賽', '32強', '16強', '8強', '4強', '準決賽', '決賽', '冠軍決賽', '淘汰賽'];
+                  let replaced = false;
+                  for (const kw of stageKeywords) {
+                    if (txt.includes(kw)) {
+                      txt = txt.replace(kw, st.name);
+                      replaced = true;
+                    }
+                  }
+                  if (!replaced) {
+                    txt = this.isWorldCup 
+                      ? `國際足球賽事 — ${st.name}`
+                      : `${this.cleanProjectName || '活動遊戲'} — ${st.name}`;
+                  }
+                  headerEl.textContent = txt;
+                }
+              }
+
               // Store the current stage selection for knockout detection
               this._currentStage = st.file;
               this._currentStageName = st.name;
@@ -1772,35 +1742,35 @@ $(document).ready(function() {
 
     // ── Mouse move for drag or resize ──
     iframeDoc.addEventListener('mousemove', (e) => {
-      if (this._resizeState) {
+      if (this._dragManager.hasResizeState) {
         e.preventDefault();
-        this._onResize(e);
+        this._dragManager.onResize(e, iframeDoc);
         return;
       }
-      if (!this._dragState) return;
+      if (!this._dragManager.hasDragState) return;
       e.preventDefault();
-      this._onDrag(e);
+      this._dragManager.onDrag(e);
     });
 
     // ── Mouse up to end drag or resize ──
     iframeDoc.addEventListener('mouseup', (e) => {
-      if (this._resizeState) {
+      if (this._dragManager.hasResizeState) {
         e.preventDefault();
-        this._endResize(e);
+        this._dragManager.endResize(e, iframeDoc);
         return;
       }
-      if (this._dragState) {
+      if (this._dragManager.hasDragState) {
         e.preventDefault();
-        this._endDrag(e);
+        this._dragManager.endDrag(e, iframeDoc);
       }
     });
 
     // ── Prevent click after drag ──
     iframeDoc.addEventListener('click', (e) => {
-      if (this._justDragged) {
+      if (this._dragManager.justDragged) {
         e.preventDefault();
         e.stopPropagation();
-        this._justDragged = false;
+        this._dragManager.justDragged = false;
       }
     }, true);
 
@@ -1808,7 +1778,7 @@ $(document).ready(function() {
     iframeDoc.addEventListener('dblclick', (e) => {
       if (!this.editMode) return;
       const el = e.target;
-      if (this._isEditorElement(el)) return;
+      if (LayerPicker.isEditorElement(el)) return;
       if (el === iframeDoc.body || el === iframeDoc.documentElement) return;
       // Only allow text editing on leaf elements or elements with direct text
       const hasDirectText = Array.from(el.childNodes).some(n => n.nodeType === 3 && n.textContent.trim());
@@ -1886,34 +1856,6 @@ $(document).ready(function() {
 
     // ── Keyboard: arrow nudge, delete ──
     iframeDoc.addEventListener('keydown', (e) => {
-      const keyLower = e.key.toLowerCase();
-      
-      // Ctrl+S: Save
-      if ((e.ctrlKey || e.metaKey) && keyLower === 's') {
-        e.preventDefault();
-        if (this.onSaveShortcut) {
-          this.onSaveShortcut();
-        } else {
-          const saveBtn = window.parent?.document?.getElementById('btn-save-code') || window.parent?.document?.getElementById('btn-save');
-          if (saveBtn) saveBtn.click();
-        }
-        return;
-      }
-      
-      // Ctrl+Z: Undo
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && keyLower === 'z') {
-        e.preventDefault();
-        this.undo();
-        return;
-      }
-
-      // Ctrl+Y / Ctrl+Shift+Z: Redo
-      if (((e.ctrlKey || e.metaKey) && keyLower === 'y') || ((e.ctrlKey || e.metaKey) && e.shiftKey && keyLower === 'z')) {
-        e.preventDefault();
-        this.redo();
-        return;
-      }
-
       if (e.key === 'Escape') {
         this._closeLayerPicker();
         return;
@@ -1927,22 +1869,20 @@ $(document).ready(function() {
       let moved = false;
 
       switch (e.key) {
-        case 'ArrowUp':    this._nudgeElement(selected, 0, -step); moved = true; break;
-        case 'ArrowDown':  this._nudgeElement(selected, 0, step);  moved = true; break;
-        case 'ArrowLeft':  this._nudgeElement(selected, -step, 0); moved = true; break;
-        case 'ArrowRight': this._nudgeElement(selected, step, 0);  moved = true; break;
+        case 'ArrowUp':    this._dragManager.nudgeElement(selected, 0, -step, iframeDoc); moved = true; break;
+        case 'ArrowDown':  this._dragManager.nudgeElement(selected, 0, step, iframeDoc);  moved = true; break;
+        case 'ArrowLeft':  this._dragManager.nudgeElement(selected, -step, 0, iframeDoc); moved = true; break;
+        case 'ArrowRight': this._dragManager.nudgeElement(selected, step, 0, iframeDoc);  moved = true; break;
         case 'Delete':
         case 'Backspace':
-          this._saveUndoState();
           selected.remove();
           this.selectElement(null);
-          if (this.onContentChange) this.onContentChange();
           break;
       }
 
       if (moved) {
         e.preventDefault();
-        this._refreshSelectedProps(selected);
+        this._dragManager._refreshSelectedProps(selected);
       }
     });
 
@@ -2004,456 +1944,69 @@ $(document).ready(function() {
     }
   }
 
-  // ── Layer Picker (for overlapping elements) ──
+  // ── Layer Picker (delegates to LayerPicker module) ──
 
   _getElementsAtPoint(x, y) {
     const iframeDoc = this._getDoc();
-    if (!iframeDoc) return [];
-
-    const results = [];
-    const seen = new Set();
-
-    // Get elements from the deepest point up
-    let el = iframeDoc.elementFromPoint(x, y);
-    while (el && el !== iframeDoc.body && el !== iframeDoc.documentElement) {
-      if (!this._isEditorElement(el) && !seen.has(el)) {
-        seen.add(el);
-        results.push(el);
-      }
-      el = el.parentElement;
-    }
-
-    // Also check using getElementsFromPoint if available
-    if (typeof iframeDoc.elementsFromPoint === 'function') {
-      const fromPoint = iframeDoc.elementsFromPoint(x, y);
-      for (const e of fromPoint) {
-        if (e !== iframeDoc.body && e !== iframeDoc.documentElement && !this._isEditorElement(e) && !seen.has(e)) {
-          seen.add(e);
-          results.push(e);
-        }
-      }
-    }
-
-    return results;
+    return this._layerPicker.getElementsAtPoint(iframeDoc, x, y);
   }
 
   _showLayerPicker(x, y, elements) {
     const iframeDoc = this._getDoc();
-    if (!iframeDoc) return;
-
-    this._closeLayerPicker();
-
-    const picker = iframeDoc.createElement('div');
-    picker.className = 'editor-layer-picker';
-
-    const title = iframeDoc.createElement('div');
-    title.className = 'editor-layer-picker-title';
-    title.textContent = `${elements.length} 個圖層 — 點擊選取`;
-    picker.appendChild(title);
-
-    elements.forEach((el, idx) => {
-      const item = iframeDoc.createElement('button');
-      item.className = 'editor-layer-item';
-      if (el.hasAttribute('data-editor-selected')) {
-        item.classList.add('active');
-      }
-
-      const tag = iframeDoc.createElement('span');
-      tag.className = 'editor-layer-tag';
-      tag.textContent = el.tagName.toLowerCase();
-
-      const name = iframeDoc.createElement('span');
-      name.className = 'editor-layer-name';
-      const className = el.className ? `.${el.className.split(' ')[0]}` : '';
-      const idStr = el.id ? `#${el.id}` : '';
-      const text = el.childNodes.length === 1 && el.childNodes[0].nodeType === 3
-        ? `"${el.textContent.substring(0, 20)}…"` : '';
-      name.textContent = idStr || className || text || `(${el.tagName.toLowerCase()})`;
-
-      const depth = iframeDoc.createElement('span');
-      depth.className = 'editor-layer-depth';
-      depth.textContent = `L${idx}`;
-
-      item.appendChild(tag);
-      item.appendChild(name);
-      item.appendChild(depth);
-
-      item.addEventListener('click', (e) => {
-        e.stopPropagation();
-        this._closeLayerPicker();
-        this.selectElement(el);
-      });
-
-      // Hover preview
-      item.addEventListener('mouseenter', () => {
-        iframeDoc.querySelectorAll('[data-editor-hover]').forEach(n => n.removeAttribute('data-editor-hover'));
-        el.setAttribute('data-editor-hover', '');
-      });
-      item.addEventListener('mouseleave', () => {
-        el.removeAttribute('data-editor-hover');
-      });
-
-      picker.appendChild(item);
-    });
-
-    // Position the picker
-    const viewW = iframeDoc.documentElement.clientWidth;
-    const viewH = iframeDoc.documentElement.clientHeight;
-    picker.style.left = `${Math.min(x, viewW - 240)}px`;
-    picker.style.top = `${Math.min(y, viewH - 200)}px`;
-
-    iframeDoc.body.appendChild(picker);
+    this._layerPicker.show(iframeDoc, x, y, elements);
   }
 
   _closeLayerPicker() {
     const iframeDoc = this._getDoc();
-    if (!iframeDoc) return;
-    iframeDoc.querySelectorAll('.editor-layer-picker').forEach(el => el.remove());
+    this._layerPicker.close(iframeDoc);
   }
 
   _isEditorElement(el) {
-    if (!el || !el.className) return false;
-    const cls = typeof el.className === 'string' ? el.className : '';
-    return cls.includes('editor-layer-') || cls.includes('editor-drag-') || cls.includes('editor-pos-');
+    return LayerPicker.isEditorElement(el);
   }
 
-  // ── Drag & Drop ──
+  // ── Drag & Drop (delegated to DragManager) ──
 
   _startDrag(element, e) {
-    const iframeDoc = this._getDoc();
-    if (!iframeDoc) return;
-
-    // Save state for undo before drag modifies positions
-    this._saveUndoState();
-
-    const computed = iframeDoc.defaultView.getComputedStyle(element);
-    if (computed.position === 'static') {
-      element.style.position = 'relative';
-    }
-
-    this._dragState = {
-      element,
-      startX: e.clientX,
-      startY: e.clientY,
-      origLeft: parseInt(computed.left) || 0,
-      origTop: parseInt(computed.top) || 0,
-      hasMoved: false,
-      thresholdMet: false,
-    };
-
-    element.setAttribute('data-editor-dragging', '');
-    element.removeAttribute('data-editor-hover');
-    iframeDoc.body.style.cursor = 'move';
+    this._dragManager.activeScope = this.activeScope;
+    this._dragManager.startDrag(element, e, this._getDoc(), () => this._saveUndoState());
   }
 
-  _onDrag(e) {
-    if (!this._dragState) return;
-    const { element, startX, startY, origLeft, origTop } = this._dragState;
+  _onDrag(e) { this._dragManager.onDrag(e); }
 
-    const dx = e.clientX - startX;
-    const dy = e.clientY - startY;
-
-    // Require minimum 5px movement before starting drag (prevents accidental drags on close elements)
-    if (!this._dragState.thresholdMet) {
-      if (Math.abs(dx) < 5 && Math.abs(dy) < 5) return;
-      this._dragState.thresholdMet = true;
-    }
-
-    if (Math.abs(dx) > 2 || Math.abs(dy) > 2) this._dragState.hasMoved = true;
-
-    const newLeft = origLeft + dx;
-    const newTop = origTop + dy;
-
-    element.style.left = `${newLeft}px`;
-    element.style.top = `${newTop}px`;
-
-    this._updateResizeHandles(element);
-
-    this._updatePosBadge(e.clientX, e.clientY, newLeft, newTop);
-    this._updateDragGuides(e.clientX, e.clientY);
-  }
-
-  _endDrag(e) {
-    if (!this._dragState) return;
-    const { element, startX, startY, hasMoved } = this._dragState;
-    const iframeDoc = this._getDoc();
-
-    element.removeAttribute('data-editor-dragging');
-    this._removeDragGuides();
-    this._removePosBadge();
-
-    if (iframeDoc) iframeDoc.body.style.cursor = '';
-
-    if (hasMoved && e) {
-      this._justDragged = true;
-      const dx = e.clientX - startX;
-      const dy = e.clientY - startY;
-
-      if (this.activeScope === 'class' && iframeDoc) {
-        const className = element.classList[0];
-        if (className) {
-          iframeDoc.querySelectorAll(`.${className}`).forEach(target => {
-            if (target !== element) {
-              const computed = iframeDoc.defaultView.getComputedStyle(target);
-              if (computed.position === 'static') target.style.position = 'relative';
-              const curLeft = parseInt(computed.left) || 0;
-              const curTop = parseInt(computed.top) || 0;
-              target.style.left = `${curLeft + dx}px`;
-              target.style.top = `${curTop + dy}px`;
-            }
-            target.setAttribute('data-style-scope', 'class');
-          });
-        }
-      } else {
-        element.setAttribute('data-style-scope', 'individual');
-      }
-
-      this._refreshSelectedProps(element);
-    } else if (hasMoved) {
-      this._justDragged = true;
-      element.setAttribute('data-style-scope', this.activeScope);
-      this._refreshSelectedProps(element);
-    }
-
-    this._dragState = null;
-
-    // Trigger content change for auto-save
-    if (hasMoved && this.onContentChange) {
-      this.onContentChange();
-    }
-  }
+  _endDrag(e) { this._dragManager.endDrag(e, this._getDoc()); }
 
   _startResize(handle, e) {
-    const iframeDoc = this._getDoc();
-    if (!iframeDoc) return;
-
-    this._saveUndoState();
-
-    const element = this.selectedElement;
-    const computed = iframeDoc.defaultView.getComputedStyle(element);
-
-    const startWidth = element.offsetWidth;
-    const startHeight = element.offsetHeight;
-    const startLeft = parseInt(computed.left) || 0;
-    const startTop = parseInt(computed.top) || 0;
-
-    let type = '';
-    if (handle.classList.contains('top-left')) type = 'top-left';
-    else if (handle.classList.contains('top-right')) type = 'top-right';
-    else if (handle.classList.contains('bottom-left')) type = 'bottom-left';
-    else if (handle.classList.contains('bottom-right')) type = 'bottom-right';
-
-    // Capture original font-sizes for proportional scaling
-    const fontSizeMap = new Map();
-    const computedFs = parseFloat(computed.fontSize) || 16;
-    fontSizeMap.set(element, computedFs);
-    const allChildren = element.querySelectorAll('*');
-    const win = iframeDoc.defaultView;
-    allChildren.forEach(child => {
-      const childFs = parseFloat(win.getComputedStyle(child).fontSize) || 16;
-      fontSizeMap.set(child, childFs);
-    });
-
-    this._resizeState = {
-      element,
-      type,
-      startX: e.clientX,
-      startY: e.clientY,
-      startWidth,
-      startHeight,
-      startLeft,
-      startTop,
-      hasMoved: false,
-      fontSizeMap,
-    };
-
-    iframeDoc.body.style.cursor = handle.style.cursor;
+    this._dragManager.startResize(handle, e, this._getDoc(), this.selectedElement, () => this._saveUndoState());
   }
 
-  _onResize(e) {
-    if (!this._resizeState) return;
-    const { element, type, startX, startY, startWidth, startHeight, startLeft, startTop, fontSizeMap } = this._resizeState;
+  _onResize(e) { this._dragManager.onResize(e, this._getDoc()); }
 
-    const dx = e.clientX - startX;
-    const dy = e.clientY - startY;
-    this._resizeState.hasMoved = true;
-
-    let newWidth = startWidth;
-    let newHeight = startHeight;
-    let newLeft = startLeft;
-    let newTop = startTop;
-
-    if (type === 'bottom-right') {
-      newWidth = Math.max(10, startWidth + dx);
-      newHeight = Math.max(10, startHeight + dy);
-    } else if (type === 'bottom-left') {
-      newWidth = Math.max(10, startWidth - dx);
-      newHeight = Math.max(10, startHeight + dy);
-      if (newWidth > 10) newLeft = startLeft + dx;
-    } else if (type === 'top-right') {
-      newWidth = Math.max(10, startWidth + dx);
-      newHeight = Math.max(10, startHeight - dy);
-      if (newHeight > 10) newTop = startTop + dy;
-    } else if (type === 'top-left') {
-      newWidth = Math.max(10, startWidth - dx);
-      newHeight = Math.max(10, startHeight - dy);
-      if (newWidth > 10) newLeft = startLeft + dx;
-      if (newHeight > 10) newTop = startTop + dy;
-    }
-
-    element.style.width = `${newWidth}px`;
-    element.style.height = `${newHeight}px`;
-    element.style.left = `${newLeft}px`;
-    element.style.top = `${newTop}px`;
-
-    // Proportional font-size scaling based on width ratio
-    const widthScale = newWidth / startWidth;
-    if (fontSizeMap) {
-      fontSizeMap.forEach((originalFs, el) => {
-        const newFs = Math.max(1, originalFs * widthScale);
-        el.style.fontSize = `${newFs.toFixed(2)}px`;
-      });
-    }
-
-    this._updateResizeHandles(element);
-    this._updatePosBadge(e.clientX, e.clientY, newLeft, newTop);
-    let badge = this._getDoc()?.querySelector('.editor-pos-badge');
-    if (badge) {
-      badge.textContent = `w: ${Math.round(newWidth)} h: ${Math.round(newHeight)} fs: ${(fontSizeMap?.get(element) * widthScale)?.toFixed(1) || '-'}px`;
-    }
-    this._updateDragGuides(e.clientX, e.clientY);
-  }
-
-  _endResize(e) {
-    if (!this._resizeState) return;
-    const { element, hasMoved } = this._resizeState;
-    const iframeDoc = this._getDoc();
-
-    this._removeDragGuides();
-    this._removePosBadge();
-
-    if (iframeDoc) iframeDoc.body.style.cursor = '';
-
-    if (hasMoved) {
-      this._justDragged = true;
-
-      if (this.activeScope === 'class' && iframeDoc) {
-        const className = element.classList[0];
-        if (className) {
-          iframeDoc.querySelectorAll(`.${className}`).forEach(target => {
-            if (target !== element) {
-              target.style.width = element.style.width;
-              target.style.height = element.style.height;
-              target.style.left = element.style.left;
-              target.style.top = element.style.top;
-              target.style.fontSize = element.style.fontSize;
-              // Propagate font-size to children of class peers
-              const srcChildren = Array.from(element.querySelectorAll('*'));
-              const tgtChildren = Array.from(target.querySelectorAll('*'));
-              srcChildren.forEach((srcChild, idx) => {
-                if (tgtChildren[idx] && srcChild.style.fontSize) {
-                  tgtChildren[idx].style.fontSize = srcChild.style.fontSize;
-                }
-              });
-            }
-            target.setAttribute('data-style-scope', 'class');
-          });
-        }
-      } else {
-        element.setAttribute('data-style-scope', 'individual');
-      }
-
-      this._refreshSelectedProps(element);
-    }
-
-    this._resizeState = null;
-
-    if (hasMoved && this.onContentChange) {
-      this.onContentChange();
-    }
-  }
+  _endResize(e) { this._dragManager.endResize(e, this._getDoc()); }
 
   _updateResizeHandles(element) {
-    const iframeDoc = this._getDoc();
-    if (!iframeDoc || !element) return;
-
-    const parent = element.parentElement;
-    if (!parent) return;
-
-    const top = element.offsetTop;
-    const left = element.offsetLeft;
-    const width = element.offsetWidth;
-    const height = element.offsetHeight;
-
-    const topLeft = iframeDoc.querySelector('.editor-drag-resize-handle.top-left');
-    const topRight = iframeDoc.querySelector('.editor-drag-resize-handle.top-right');
-    const bottomLeft = iframeDoc.querySelector('.editor-drag-resize-handle.bottom-left');
-    const bottomRight = iframeDoc.querySelector('.editor-drag-resize-handle.bottom-right');
-
-    if (topLeft) {
-      topLeft.style.top = `${top - 4}px`;
-      topLeft.style.left = `${left - 4}px`;
-    }
-    if (topRight) {
-      topRight.style.top = `${top - 4}px`;
-      topRight.style.left = `${left + width - 4}px`;
-    }
-    if (bottomLeft) {
-      bottomLeft.style.top = `${top + height - 4}px`;
-      bottomLeft.style.left = `${left - 4}px`;
-    }
-    if (bottomRight) {
-      bottomRight.style.top = `${top + height - 4}px`;
-      bottomRight.style.left = `${left + width - 4}px`;
-    }
+    this._dragManager.updateResizeHandles(element, this._getDoc());
   }
 
   _nudgeElement(element, dx, dy) {
-    const iframeDoc = this._getDoc();
-    if (!iframeDoc) return;
-
-    const className = this.activeScope === 'class' ? element.classList[0] : null;
-    const targets = (className && iframeDoc) ? iframeDoc.querySelectorAll(`.${className}`) : [element];
-
-    targets.forEach(target => {
-      const computed = iframeDoc.defaultView.getComputedStyle(target);
-      if (computed.position === 'static') target.style.position = 'relative';
-      target.style.left = `${(parseInt(computed.left) || 0) + dx}px`;
-      target.style.top = `${(parseInt(computed.top) || 0) + dy}px`;
-      target.setAttribute('data-style-scope', this.activeScope);
-    });
-
-    this._updateResizeHandles(element);
+    this._dragManager.activeScope = this.activeScope;
+    this._dragManager.nudgeElement(element, dx, dy, this._getDoc());
   }
 
   _updatePosBadge(mx, my, left, top) {
-    const iframeDoc = this._getDoc();
-    if (!iframeDoc) return;
-    let badge = iframeDoc.querySelector('.editor-pos-badge');
-    if (!badge) { badge = iframeDoc.createElement('div'); badge.className = 'editor-pos-badge'; iframeDoc.body.appendChild(badge); }
-    badge.textContent = `x: ${left}  y: ${top}`;
-    badge.style.left = `${mx + 14}px`;
-    badge.style.top = `${my + 14}px`;
+    this._dragManager._updatePosBadge(mx, my, left, top, this._getDoc());
   }
 
-  _removePosBadge() { this._getDoc()?.querySelector('.editor-pos-badge')?.remove(); }
+  _removePosBadge() { this._dragManager._removePosBadge(this._getDoc()); }
 
   _updateDragGuides(x, y) {
-    const iframeDoc = this._getDoc();
-    if (!iframeDoc) return;
-    let gx = iframeDoc.querySelector('.editor-drag-guide-x');
-    let gy = iframeDoc.querySelector('.editor-drag-guide-y');
-    if (!gx) { gx = iframeDoc.createElement('div'); gx.className = 'editor-drag-guide-x'; iframeDoc.body.appendChild(gx); }
-    if (!gy) { gy = iframeDoc.createElement('div'); gy.className = 'editor-drag-guide-y'; iframeDoc.body.appendChild(gy); }
-    gx.style.left = `${x}px`;
-    gy.style.top = `${y}px`;
+    this._dragManager._updateDragGuides(x, y, this._getDoc());
   }
 
-  _removeDragGuides() { this._getDoc()?.querySelectorAll('.editor-drag-guide-x, .editor-drag-guide-y').forEach(el => el.remove()); }
+  _removeDragGuides() { this._dragManager._removeDragGuides(this._getDoc()); }
 
   _refreshSelectedProps(element) {
-    if (!element) return;
-    setTimeout(() => this.selectElement(element), 50);
+    this._dragManager._refreshSelectedProps(element);
   }
 
   // ── Selection ──
@@ -2561,7 +2114,7 @@ $(document).ready(function() {
     if (!doc) return null;
 
     const buildNode = (el) => {
-      if (this._isEditorElement(el)) return null;
+      if (LayerPicker.isEditorElement(el)) return null;
       if (el.tagName.toLowerCase() === 'style' || el.tagName.toLowerCase() === 'script') return null;
 
       const tagName = el.tagName.toLowerCase();
@@ -2726,46 +2279,39 @@ $(document).ready(function() {
     return zoomPercent;
   }
 
-  // ── Undo/Redo System ──
+  // ── Undo/Redo System (delegated to HistoryManager) ──
   _saveUndoState() {
-    const iframeDoc = this._getDoc();
-    if (!iframeDoc) return;
-    const snapshot = iframeDoc.body.innerHTML;
-    this._undoStack.push(snapshot);
-    if (this._undoStack.length > this._maxHistory) this._undoStack.shift();
-    this._redoStack = [];
+    this._history.saveState(() => this._getDoc()?.body?.innerHTML);
   }
 
   undo() {
     const iframeDoc = this._getDoc();
-    if (!iframeDoc || this._undoStack.length === 0) return false;
-    this._redoStack.push(iframeDoc.body.innerHTML);
-    const prev = this._undoStack.pop();
+    if (!iframeDoc) return false;
+    const prev = this._history.undo(() => iframeDoc.body.innerHTML);
+    if (prev == null) return false;
     iframeDoc.body.innerHTML = prev;
     this._tagElements();
     this._resolveFigmaScreenNames();
     this._setupInteractions();
-    this._fixFigmaOverlays(iframeDoc);
     if (this.onContentChange) this.onContentChange();
     return true;
   }
 
   redo() {
     const iframeDoc = this._getDoc();
-    if (!iframeDoc || this._redoStack.length === 0) return false;
-    this._undoStack.push(iframeDoc.body.innerHTML);
-    const next = this._redoStack.pop();
+    if (!iframeDoc) return false;
+    const next = this._history.redo(() => iframeDoc.body.innerHTML);
+    if (next == null) return false;
     iframeDoc.body.innerHTML = next;
     this._tagElements();
     this._resolveFigmaScreenNames();
     this._setupInteractions();
-    this._fixFigmaOverlays(iframeDoc);
     if (this.onContentChange) this.onContentChange();
     return true;
   }
 
-  canUndo() { return this._undoStack.length > 0; }
-  canRedo() { return this._redoStack.length > 0; }
+  canUndo() { return this._history.canUndo(); }
+  canRedo() { return this._history.canRedo(); }
 
   getImageErrors() { return [...this._imageErrors]; }
 
@@ -2778,84 +2324,21 @@ $(document).ready(function() {
       screenType = this.resolvedScreenNames.main || '主畫面 1';
     }
     this.currentScreen = screenType;
+    this._screenManager.currentScreen = screenType;
     const doc = this._getDoc();
     if (!doc) return;
 
     const win = this.iframe.contentWindow;
     if (!win) return;
 
-    const $ = win.$;
-    if ($) {
-      // If jQuery is loaded in the iframe, use it to ensure everything transitions cleanly
-      $('.popup, .ingame__popup--bg, .popup__main').removeClass('show');
+    // ── Part 1: Game-specific screen switching (World Cup plugin, jQuery path) ──
+    WorldCupScreens.setScreen(doc, win, screenType, {
+      showQuestionPopup: (d) => this._showQuestionPopup(d),
+      showRecordPopup: (d) => this._showRecordPopup(d)
+    });
 
-      if (screenType === 'main') {
-        // Mixed state - restore original classes from server render
-        $('.gamemain-bet .swiper-slide').each(function() {
-          const orig = $(this).data('orig-class');
-          if (orig !== undefined) {
-            $(this).attr('class', orig);
-          }
-          $(this).find('.betbox__BetBtn').css('display', '');
-          $(this).find('ul.marquee').each(function() {
-            const origMq = $(this).data('orig-class');
-            if (origMq !== undefined) $(this).attr('class', origMq);
-          });
-          $(this).find('li').each(function() {
-            const origLi = $(this).data('orig-class');
-            if (origLi !== undefined) $(this).attr('class', origLi);
-            $(this).css({position: '', opacity: ''});
-          });
-        });
-      } else if (screenType === 'main-allactive') {
-        // All cards in active betting state
-        $('.gamemain-bet .swiper-slide').each(function() {
-          if ($(this).data('orig-class') === undefined) {
-            $(this).data('orig-class', $(this).attr('class'));
-          }
-          $(this).removeClass('off winbet');
-          $(this).find('.betbox__BetBtn').css('display', '');
-          const $mq = $(this).find('ul.marquee');
-          if ($mq.data('orig-class') === undefined) $mq.data('orig-class', $mq.attr('class'));
-          $mq.removeClass('has-winner');
-          $(this).find('li').each(function() {
-            if ($(this).data('orig-class') === undefined) $(this).data('orig-class', $(this).attr('class'));
-            $(this).removeClass('win').css({position: '', opacity: ''});
-          });
-        });
-      } else if (screenType === 'main-allended') {
-        // All cards in bet-ended state
-        $('.gamemain-bet .swiper-slide').each(function() {
-          if ($(this).data('orig-class') === undefined) {
-            $(this).data('orig-class', $(this).attr('class'));
-          }
-          $(this).addClass('off');
-          $(this).find('.betbox__BetBtn').css('display', 'none');
-        });
-      } else if (screenType === 'question') {
-        this._showQuestionPopup(doc);
-      } else if (screenType === 'record') {
-        this._showRecordPopup(doc);
-        if (typeof win.renderRecord === 'function') {
-          win.renderRecord();
-        }
-      } else if (screenType === 'betpage-3') {
-        $('.popup, .ingame__popup--bg, .betpage').addClass('show');
-        $('#betPredictBox').show();
-        $('#betGameBox').hide();
-        $('#editorBetPageTitleImg').hide();
-        $('#editorBetPageTitleWords').show();
-      } else if (screenType === 'betpage-2') {
-        $('.popup, .ingame__popup--bg, .betpage').addClass('show');
-        $('#betPredictBox').hide();
-        $('#betGameBox').show();
-        $('#editorBetPageTitleImg').show();
-        $('#editorBetPageTitleWords').hide();
-      } else if (screenType === 'reward') {
-        $('.popup, .ingame__popup--bg, .reward').addClass('show');
-      }
-    } else {
-      // Fallback to vanilla DOM manipulation
+    // ── Part 2: Vanilla DOM fallback (when jQuery is not available) ──
+    if (!win.$) {
       doc.querySelectorAll('.popup, .ingame__popup--bg, .popup__main').forEach(el => el.classList.remove('show'));
 
       if (screenType === 'main') {
@@ -2922,176 +2405,13 @@ $(document).ready(function() {
       }
     }
 
-    // ── Figma-mode fallback ──
-    // For Figma-generated content: toggle visibility of top-level children
-    // by matching their data-figma-name attribute against the selected screen name.
-    const rootEl = doc.body.querySelector('[data-figma-name]');
-    if (rootEl) {
-      const topChildren = rootEl.querySelectorAll(':scope > [data-figma-name]');
-      if (topChildren.length > 0) {
-        // Save original root dimensions on first use
-        if (!rootEl._origWidth) {
-          rootEl._origWidth = rootEl.style.width;
-          rootEl._origHeight = rootEl.style.height;
-        }
-
-        // Find the selected screen element
-        const selectedScreenEl = Array.from(topChildren).find(el => 
-          el.getAttribute('data-figma-name') === screenType
-        );
-
-        // Find the anchor main screen element (prioritize matched name, fallback to first frame-like layer)
-        const mainScreenEl = Array.from(topChildren).find(el => 
-          (el.getAttribute('data-figma-name') || '').includes('主畫面') || 
-          el.getAttribute('data-figma-name') === this.resolvedScreenNames.main
-        ) || Array.from(topChildren).find(el => {
-          const isFrameOrGroup = el.classList.contains('frame') || el.classList.contains('group') || el.tagName.toLowerCase() === 'div';
-          const w = el.offsetWidth || 0;
-          return isFrameOrGroup && w > 200;
-        });
-
-        const mainScreenName = mainScreenEl ? mainScreenEl.getAttribute('data-figma-name') : this.resolvedScreenNames.main;
-
-        // Determine if the selected screen is a popup overlay
-        const isSelectedPopup = screenType !== mainScreenName && (
-          screenType.includes('投注') || 
-          screenType.toLowerCase().includes('popup') || 
-          screenType.toLowerCase().includes('modal') || 
-          screenType.toLowerCase().includes('dialog') || 
-          screenType.toLowerCase().includes('betpage') ||
-          screenType === 'betpage-3' ||
-          screenType === 'betpage-2' ||
-          (selectedScreenEl && mainScreenEl && (selectedScreenEl.offsetWidth < mainScreenEl.offsetWidth || selectedScreenEl.offsetHeight < mainScreenEl.offsetHeight))
-        );
-
-        // Extract all top-level children that act as valid screen layers (frames/groups)
-        const screenNames = Array.from(topChildren)
-          .map(el => el.getAttribute('data-figma-name'))
-          .filter(name => {
-            if (!name) return false;
-            const el = Array.from(topChildren).find(x => x.getAttribute('data-figma-name') === name);
-            const isFrame = el.classList.contains('frame') || el.classList.contains('group') || el.tagName.toLowerCase() === 'div';
-            const bounds = el.getBoundingClientRect();
-            const w = bounds.width || parseFloat(el.style.width) || parseFloat(el.getAttribute('width')) || 0;
-            const h = bounds.height || parseFloat(el.style.height) || parseFloat(el.getAttribute('height')) || 0;
-            return isFrame && (w > 200 && h > 200 || w === 0);
-          });
-
-        if (screenType === '__all__') {
-          // Show all screen frames, hide others
-          topChildren.forEach(el => {
-            const name = el.getAttribute('data-figma-name') || '';
-            if (screenNames.includes(name)) {
-              el.style.display = 'block';
-              el.style.position = '';
-              el.style.left = '';
-              el.style.top = '';
-              el.style.zIndex = '';
-            } else {
-              el.style.display = 'none';
-            }
-          });
-          // Reset root container offset
-          rootEl.style.transform = '';
-          rootEl.style.transformOrigin = '';
-          if (rootEl._origWidth) {
-            rootEl.style.width = rootEl._origWidth;
-            rootEl.style.height = rootEl._origHeight;
-
-            const container = document.getElementById('preview-frame-container');
-            if (container && this.currentDevice) {
-              container.style.width = `${this.currentDevice.width}px`;
-              container.style.maxWidth = `${this.currentDevice.width}px`;
-              container.style.height = `${this.currentDevice.height}px`;
-            }
-            if (this.iframe && this.currentDevice) {
-              this.iframe.style.width = `${this.currentDevice.width}px`;
-              this.iframe.style.height = `${this.currentDevice.height}px`;
-            }
-
-            requestAnimationFrame(() => {
-              this.fitToScreen();
-            });
-          }
-        } else {
-          // Special mapping for legacy betting screens if selected
-          let isLegacyBet1 = (screenType === 'betpage-3' || (screenType || '').includes('投注畫面1') || screenType === this.resolvedScreenNames.bet1);
-          let isLegacyBet2 = (screenType === 'betpage-2' || (screenType || '').includes('投注畫面2') || screenType === this.resolvedScreenNames.bet2);
-
-          topChildren.forEach(el => {
-            const name = el.getAttribute('data-figma-name') || '';
-            const isMain = name === mainScreenName;
-            
-            let isSelected = name === screenType || 
-                             (isLegacyBet1 && (name.includes('投注畫面1') || name === this.resolvedScreenNames.bet1)) || 
-                             (isLegacyBet2 && (name.includes('投注畫面2') || name === this.resolvedScreenNames.bet2));
-
-            if (isSelected) {
-              el.style.display = 'block';
-              if (isSelectedPopup && mainScreenEl) {
-                const compMain = doc.defaultView.getComputedStyle(mainScreenEl);
-                el.style.position = 'absolute';
-                el.style.left = compMain.left;
-                el.style.top = compMain.top;
-                el.style.zIndex = '999';
-              } else {
-                el.style.zIndex = '1';
-              }
-            } else if (isMain) {
-              el.style.display = isSelectedPopup ? 'block' : 'none';
-              el.style.zIndex = '1';
-            } else if (screenNames.includes(name)) {
-              el.style.display = 'none';
-            } else {
-              el.style.display = 'none';
-            }
-          });
-
-          const bg = doc.querySelector('.ingame__popup--bg');
-          if (bg) {
-            if (screenType === 'question' || screenType === 'record' || screenType === 'reward') {
-              bg.classList.add('show');
-            } else {
-              bg.classList.remove('show');
-            }
-          }
-
-          // Adjust viewport to focus on the selected or main screen
-          const focusScreenEl = (selectedScreenEl && !isSelectedPopup) ? selectedScreenEl : mainScreenEl;
-          if (focusScreenEl) {
-            const computed = doc.defaultView.getComputedStyle(focusScreenEl);
-            const childLeft = parseInt(computed.left) || 0;
-            const childTop = parseInt(computed.top) || 0;
-            const childWidth = focusScreenEl.offsetWidth || parseInt(computed.width) || 0;
-            const childHeight = focusScreenEl.offsetHeight || parseInt(computed.height) || 0;
-
-            rootEl.style.transform = `translate(${-childLeft}px, ${-childTop}px)`;
-            rootEl.style.transformOrigin = 'top left';
-
-            if (childWidth > 0 && childHeight > 0) {
-              rootEl.style.width = `${childWidth}px`;
-              rootEl.style.height = `${childHeight}px`;
-
-              const container = document.getElementById('preview-frame-container');
-              if (container) {
-                container.style.width = `${childWidth}px`;
-                container.style.maxWidth = `${childWidth}px`;
-                container.style.height = `${childHeight}px`;
-              }
-              if (this.iframe) {
-                this.iframe.style.width = `${childWidth}px`;
-                this.iframe.style.height = `${childHeight}px`;
-              }
-
-              requestAnimationFrame(() => {
-                // Keep the current zoom level instead of fitting to screen
-                this.setZoom(this.zoom);
-              });
-            }
-          }
-        }
-      }
-    }
+    // ── Part 3: Generic Figma-mode screen switching (delegates to ScreenManager) ──
+    this._screenManager.setScreenFigma(screenType, doc, this.iframe, {
+      currentDevice: this.currentDevice,
+      zoom: this.zoom,
+      setZoom: (z) => this.setZoom(z),
+      fitToScreen: () => this.fitToScreen()
+    });
 
     // After screen change, re-apply overlay fixes and inject interactive buttons
     requestAnimationFrame(() => {
@@ -3130,193 +2450,80 @@ $(document).ready(function() {
     }
   }
 
-  /** Centralized helper to show the question/rules popup reliably */
+  /** Centralized helper to show the question/rules popup reliably (delegates to WorldCupScreens) */
   _showQuestionPopup(iframeDoc) {
     if (!iframeDoc) iframeDoc = this._getDoc();
     if (!iframeDoc) return;
-
-    const iframeWin = iframeDoc.defaultView || iframeDoc.parentWindow;
-    if (iframeWin && typeof iframeWin.question === 'function') {
-      console.log('[VisualEditor] Calling iframe native question()');
-      iframeWin.question();
-      return;
-    }
-
-    // Try resolved Figma screen name first (Figma mode)
-    if (this.resolvedScreenNames.question) {
-      console.log('[VisualEditor] Switching to resolved question screen:', this.resolvedScreenNames.question);
-      const select = window.parent.document.getElementById('select-editor-screen');
-      if (select) {
-        for (const opt of select.options) {
-          if (opt.value === this.resolvedScreenNames.question) {
-            select.value = opt.value;
-            break;
-          }
+    if (!this.isWorldCup) {
+      const q = iframeDoc.querySelector('.popup-base.question');
+      if (q) {
+        iframeDoc.querySelectorAll('.popup-base').forEach(el => el.classList.remove('show'));
+        q.style.zIndex = '99999';
+        q.classList.add('show');
+        
+        const popup = iframeDoc.querySelector('.popup');
+        const bg = iframeDoc.querySelector('.ingame__popup--bg');
+        if (popup) {
+          popup.style.zIndex = '99999';
+          popup.classList.add('show');
         }
+        if (bg) {
+          bg.style.zIndex = '99998';
+          bg.classList.add('show');
+        }
+        console.log('[VisualEditor] Generic question popup shown successfully');
+        return;
       }
-      this.setScreen(this.resolvedScreenNames.question);
-      return;
+      if (!this.resolvedScreenNames || !this.resolvedScreenNames.question) {
+        alert('本專案未包含「注意事項」或「活動說明」的彈窗設計稿頁面，無法開啟說明彈窗。');
+        return;
+      }
     }
-
-    const popup = iframeDoc.querySelector('.popup');
-    const bg = iframeDoc.querySelector('.ingame__popup--bg');
-    const q = iframeDoc.querySelector('.popup-base.question') || iframeDoc.querySelector('.popup__main.question');
-
-    if (q) {
-      q.style.zIndex = '99999';
-      q.classList.add('show');
-
-      if (popup) {
-        // Ensure popup is on top of all Figma content
-        popup.style.zIndex = '99999';
-        popup.style.position = 'fixed';
-        popup.style.top = '0';
-        popup.style.left = '0';
-        popup.style.width = '100%';
-        popup.style.height = '100%';
-        popup.classList.add('show');
-      }
-      if (bg) {
-        bg.style.zIndex = '99998';
-        bg.style.position = 'fixed';
-        bg.style.top = '0';
-        bg.style.left = '0';
-        bg.style.width = '100%';
-        bg.style.height = '100%';
-        bg.classList.add('show');
-      }
-      console.log('[VisualEditor] Question popup shown successfully');
-    } else {
-      console.warn('[VisualEditor] Popup elements not found:', { popup: !!popup, bg: !!bg, q: !!q });
-      // Fallback: show via setScreen
-      this.setScreen('question');
-    }
+    WorldCupScreens.showQuestionPopup(iframeDoc, this.resolvedScreenNames, (s) => this.setScreen(s));
   }
 
-  /** Centralized helper to show the record/results popup reliably */
+  /** Centralized helper to show the record/results popup reliably (delegates to WorldCupScreens) */
   _showRecordPopup(iframeDoc) {
     if (!iframeDoc) iframeDoc = this._getDoc();
     if (!iframeDoc) return;
-
-    const iframeWin = iframeDoc.defaultView || iframeDoc.parentWindow;
-    if (iframeWin && typeof iframeWin.record === 'function') {
-      console.log('[VisualEditor] Calling iframe native record()');
-      iframeWin.record();
+    if (!this.isWorldCup) {
+      const r = iframeDoc.querySelector('.popup-base.record');
+      if (r) {
+        iframeDoc.querySelectorAll('.popup-base').forEach(el => el.classList.remove('show'));
+        r.style.zIndex = '99999';
+        r.classList.add('show');
+        
+        const popup = iframeDoc.querySelector('.popup');
+        const bg = iframeDoc.querySelector('.ingame__popup--bg');
+        if (popup) {
+          popup.style.zIndex = '99999';
+          popup.classList.add('show');
+        }
+        if (bg) {
+          bg.style.zIndex = '99998';
+          bg.classList.add('show');
+        }
+        console.log('[VisualEditor] Generic record popup shown successfully');
+        return;
+      }
+      alert('本專案不支援世足賽的「我的押注」紀錄彈窗。');
       return;
     }
-
-    const popup = iframeDoc.querySelector('.popup');
-    const bg = iframeDoc.querySelector('.ingame__popup--bg');
-    const r = iframeDoc.querySelector('.popup-base.record') || iframeDoc.querySelector('.popup__main.record') || iframeDoc.querySelector('.popup__main.reward');
-
-    if (r) {
-      r.style.zIndex = '99999';
-      r.classList.add('show');
-
-      if (popup) {
-        popup.style.zIndex = '99999';
-        popup.style.position = 'fixed';
-        popup.style.top = '0';
-        popup.style.left = '0';
-        popup.style.width = '100%';
-        popup.style.height = '100%';
-        popup.classList.add('show');
-      }
-      if (bg) {
-        bg.style.zIndex = '99998';
-        bg.style.position = 'fixed';
-        bg.style.top = '0';
-        bg.style.left = '0';
-        bg.style.width = '100%';
-        bg.style.height = '100%';
-        bg.classList.add('show');
-      }
-      console.log('[VisualEditor] Record popup shown successfully');
-    } else {
-      console.warn('[VisualEditor] Record popup elements not found:', { popup: !!popup, bg: !!bg, r: !!r });
-      this.setScreen('record');
-    }
+    WorldCupScreens.showRecordPopup(iframeDoc, (s) => this.setScreen(s));
   }
 
   _handleBetClear(iframeDoc) {
     if (!iframeDoc) iframeDoc = this._getDoc();
     if (!iframeDoc) return;
-
-    const win = this.iframe.contentWindow;
-    const $ = win && win.$;
-
-    // Local mode: reset .betNum inputs via jQuery
-    if ($) {
-      $('.betNum').val('0');
-      $('.btn-reduce').addClass('off');
-    }
-
-    // Figma mode: reset numeric text elements in the visible betting screen
-    const screenEl = iframeDoc.querySelector('[data-figma-name*="投注畫面"]');
-    if (screenEl && screenEl.style.display !== 'none') {
-      screenEl.querySelectorAll('*').forEach(el => {
-        const txt = (el.textContent || '').trim();
-        if (/^\d+$/.test(txt) && el.children.length === 0 && parseInt(txt) > 0) {
-          el.textContent = '0';
-        }
-      });
-    }
-    if (this.onContentChange) this.onContentChange();
-    console.log('[VisualEditor] Bet amounts cleared');
+    WorldCupScreens.handleBetClear(iframeDoc, this.iframe, () => { if (this.onContentChange) this.onContentChange(); });
   }
 
   _handleBetConfirm() {
-    const iframeDoc = this._getDoc();
-    const win = this.iframe.contentWindow;
-    const $ = win && win.$;
-
-    // Collect bet data summary for feedback
-    let totalBets = 0;
-    if ($ && $('.betNum').length > 0) {
-      $('.betNum').each(function() {
-        totalBets += parseInt($(this).val()) || 0;
-      });
-    } else if (iframeDoc) {
-      // Figma mode: read from numeric leaf text elements in the visible betting screen
-      const screenEl = iframeDoc.querySelector('[data-figma-name*="投注畫面"]') || iframeDoc.body;
-      if (screenEl) {
-        screenEl.querySelectorAll('*').forEach(el => {
-          const txt = (el.textContent || '').trim();
-          if (/^\d+$/.test(txt) && el.children.length === 0) {
-            totalBets += parseInt(txt) || 0;
-          }
-        });
-      }
-    }
-
-    // If no bets placed, notify and stay on betting page
-    if (totalBets === 0) {
-      // Just keep them on the page to place bets
-      console.log('[VisualEditor] No bets placed, staying on betting page');
-      return;
-    }
-
-    // Return to main screen after successful bet
-    const select = window.parent.document.getElementById('select-editor-screen');
-    let mainScreenValue = this.resolvedScreenNames.main;
-    if (select) {
-      for (const opt of select.options) {
-        if (opt.value.includes('主畫面')) { mainScreenValue = opt.value; select.value = opt.value; break; }
-      }
-    }
-    this.setScreen(mainScreenValue);
-    console.log('[VisualEditor] Bet confirmed with total:', totalBets);
+    WorldCupScreens.handleBetConfirm(this.iframe, this.resolvedScreenNames, (s) => this.setScreen(s));
   }
 
   _handleBetClose() {
-    const select = window.parent.document.getElementById('select-editor-screen');
-    let mainScreenValue = this.resolvedScreenNames.main;
-    if (select) {
-      for (const opt of select.options) {
-        if (opt.value.includes('主畫面')) { mainScreenValue = opt.value; select.value = opt.value; break; }
-      }
-    }
-    this.setScreen(mainScreenValue);
+    WorldCupScreens.handleBetClose(this.resolvedScreenNames, (s) => this.setScreen(s));
   }
 
   setEditMode(enabled) {
@@ -3358,147 +2565,216 @@ $(document).ready(function() {
     const iframeDoc = this._getDoc();
     if (!iframeDoc) return { html: this.currentHtml, css: this.currentCss };
 
-    const clone = iframeDoc.body.cloneNode(true);
-    clone.querySelectorAll('.editor-drag-guide-x, .editor-drag-guide-y, .editor-pos-badge, .editor-layer-picker, .editor-drag-resize-handle').forEach(el => el.remove());
+    return CodeSync.getModifiedCode(iframeDoc, this.currentCss);
+  }
+
+  _showStorePopup(iframeDoc) {
+    if (!iframeDoc) iframeDoc = this._getDoc();
+    if (!iframeDoc) return;
     
-    const override = clone.querySelector('#editor-screen-override');
-    if (override) override.remove();
+    const popup = iframeDoc.querySelector('.popup');
+    const bg = iframeDoc.querySelector('.ingame__popup--bg');
+    const s = iframeDoc.querySelector('.popup-base.store');
 
-    const editorImg = clone.querySelector('#editorBetPageTitleImg');
-    if (editorImg) {
-      editorImg.removeAttribute('id');
-      editorImg.style.display = 'none';
-    }
-    const editorWords = clone.querySelector('#editorBetPageTitleWords');
-    if (editorWords) {
-      editorWords.removeAttribute('id');
-      editorWords.style.display = '';
-    }
-
-    clone.querySelectorAll('[data-editor-hover], [data-editor-selected], [data-editor-dragging]').forEach(el => {
-      el.removeAttribute('data-editor-hover');
-      el.removeAttribute('data-editor-selected');
-      el.removeAttribute('data-editor-dragging');
-    });
-
-    const allEls = clone.querySelectorAll('*');
-    let modifiedCss = this.currentCss;
-
-    allEls.forEach(el => {
-      const scope = el.getAttribute('data-style-scope');
+    if (s) {
+      // Hide other popups first
+      iframeDoc.querySelectorAll('.popup-base').forEach(el => el.classList.remove('show'));
       
-      if (el.style.cssText) {
-        if (scope === 'individual') {
-          // Keep inline style
-        } else {
-          const className = el.classList[0];
-          if (className) {
-            const inlineProps = el.style.cssText.split(';').filter(Boolean);
-            for (const propStr of inlineProps) {
-              const [prop, val] = propStr.split(':').map(s => s.trim());
-              if (prop && val) {
-                const regex = new RegExp(`(\\.${className}\\s*\\{[^}]*)(${prop}\\s*:[^;]+;)`, 's');
-                if (regex.test(modifiedCss)) {
-                  modifiedCss = modifiedCss.replace(regex, `$1${prop}: ${val};`);
-                } else {
-                  const selectorRegex = new RegExp(`(\\.${className}\\s*\\{)([^}]*)`, 's');
-                  if (selectorRegex.test(modifiedCss)) {
-                    modifiedCss = modifiedCss.replace(selectorRegex, `$1$2\n  ${prop}: ${val};`);
-                  }
-                }
-              }
-            }
-          }
-          el.removeAttribute('style');
-        }
+      s.style.zIndex = '99999';
+      s.classList.add('show');
+
+      if (popup) {
+        popup.style.zIndex = '99999';
+        popup.style.position = 'fixed';
+        popup.style.top = '0';
+        popup.style.left = '0';
+        popup.style.width = '100%';
+        popup.style.height = '100%';
+        popup.classList.add('show');
+      }
+      if (bg) {
+        bg.style.zIndex = '99998';
+        bg.style.position = 'fixed';
+        bg.style.top = '0';
+        bg.style.left = '0';
+        bg.style.width = '100%';
+        bg.style.height = '100%';
+        bg.classList.add('show');
+      }
+      console.log('[VisualEditor] Store popup shown successfully');
+    }
+  }
+
+  _showCurrencyNumbers() {
+    const iframeDoc = this._getDoc();
+    if (!iframeDoc) return;
+    
+    const memberBg = iframeDoc.querySelector('[data-figma-name="member_bg"]');
+    if (!memberBg) return;
+    
+    if (iframeDoc.getElementById('custom-gold-display')) return;
+    
+    const goldDisplay = iframeDoc.createElement('div');
+    goldDisplay.id = 'custom-gold-display';
+    goldDisplay.style.position = 'absolute';
+    goldDisplay.style.color = '#fff';
+    goldDisplay.style.fontFamily = 'Arial, sans-serif';
+    goldDisplay.style.fontSize = '18px';
+    goldDisplay.style.fontWeight = 'bold';
+    goldDisplay.style.zIndex = '100';
+    goldDisplay.style.pointerEvents = 'none';
+    goldDisplay.innerText = '123,456';
+    
+    const diamondDisplay = iframeDoc.createElement('div');
+    diamondDisplay.id = 'custom-diamond-display';
+    diamondDisplay.style.position = 'absolute';
+    diamondDisplay.style.color = '#fff';
+    diamondDisplay.style.fontFamily = 'Arial, sans-serif';
+    diamondDisplay.style.fontSize = '18px';
+    diamondDisplay.style.fontWeight = 'bold';
+    diamondDisplay.style.zIndex = '100';
+    diamondDisplay.style.pointerEvents = 'none';
+    diamondDisplay.innerText = '9,999';
+    
+    const left = parseFloat(memberBg.style.left) || 0;
+    const top = parseFloat(memberBg.style.top) || 0;
+    const width = parseFloat(memberBg.style.width) || memberBg.offsetWidth || 1121;
+    const height = parseFloat(memberBg.style.height) || memberBg.offsetHeight || 81;
+    
+    goldDisplay.style.left = `${left + width * 0.58}px`;
+    goldDisplay.style.top = `${top + height * 0.28}px`;
+    goldDisplay.style.width = `${width * 0.12}px`;
+    goldDisplay.style.textAlign = 'center';
+    
+    diamondDisplay.style.left = `${left + width * 0.81}px`;
+    diamondDisplay.style.top = `${top + height * 0.28}px`;
+    diamondDisplay.style.width = `${width * 0.1}px`;
+    diamondDisplay.style.textAlign = 'center';
+    
+    memberBg.parentNode.insertBefore(goldDisplay, memberBg.nextSibling);
+    memberBg.parentNode.insertBefore(diamondDisplay, goldDisplay.nextSibling);
+  }
+
+  _initNonWorldCupFeatures() {
+    const iframeDoc = this._getDoc();
+    if (!iframeDoc) return;
+    
+    const roleEl = iframeDoc.querySelector('[data-figma-name="icon_role"]');
+    if (!roleEl) return;
+    
+    const sqEl = iframeDoc.querySelector('[data-figma-name="s1"]') ||
+                 iframeDoc.querySelector('[data-figma-name="s_1"]') ||
+                 iframeDoc.querySelector('[data-figma-name="square1"]');
+    if (sqEl) {
+      setTimeout(() => {
+        const bounds = sqEl.getBoundingClientRect();
+        const parentRect = roleEl.parentElement.getBoundingClientRect();
+        const targetLeft = bounds.left - parentRect.left + bounds.width / 2 - roleEl.offsetWidth / 2;
+        const targetTop = bounds.top - parentRect.top + bounds.height / 2 - roleEl.offsetHeight / 2;
+        roleEl.style.left = `${targetLeft}px`;
+        roleEl.style.top = `${targetTop}px`;
+        window._currentSquare = 1;
+      }, 500);
+    }
+  }
+
+  _handleRoll(times = 1) {
+    const iframeDoc = this._getDoc();
+    if (!iframeDoc) return;
+    
+    const roleEl = iframeDoc.querySelector('[data-figma-name="icon_role"]');
+    if (!roleEl) {
+      console.warn('[VisualEditor] icon_role element not found for board game simulation.');
+      return;
+    }
+    
+    if (!roleEl.style.transition) {
+      roleEl.style.transition = 'left 0.3s ease-in-out, top 0.3s ease-in-out';
+    }
+    
+    const cost = times === 1 ? 300 : 3000;
+    const goldDisplay = iframeDoc.getElementById('custom-gold-display');
+    if (goldDisplay) {
+      let currentVal = parseInt(goldDisplay.innerText.replace(/,/g, '')) || 123456;
+      currentVal = Math.max(0, currentVal - cost);
+      goldDisplay.innerText = currentVal.toLocaleString();
+    }
+    
+    let totalRoll = 0;
+    if (times === 1) {
+      totalRoll = Math.floor(Math.random() * 6) + 1;
+      alert(`🎲 擲骰子得到 ${totalRoll} 點！`);
+    } else {
+      totalRoll = Math.floor(Math.random() * 20) + 10;
+      alert(`🎲 骰全部！前進 ${totalRoll} 步！`);
+    }
+    
+    let currentSquare = window._currentSquare || 1;
+    let delay = 0;
+    
+    const getSquarePosition = (num) => {
+      let sqEl = iframeDoc.querySelector(`[data-figma-name="s${num}"]`) ||
+                 iframeDoc.querySelector(`[data-figma-name="s_${num}"]`) ||
+                 iframeDoc.querySelector(`[data-figma-name="square${num}"]`);
+      if (sqEl) return sqEl.getBoundingClientRect();
+      
+      let prevNum = num - 1;
+      let nextNum = num + 1;
+      let prevEl = null, nextEl = null;
+      while (prevNum >= 1 && !prevEl) {
+        prevEl = iframeDoc.querySelector(`[data-figma-name="s${prevNum}"]`) || iframeDoc.querySelector(`[data-figma-name="square${prevNum}"]`);
+        prevNum--;
+      }
+      while (nextNum <= 24 && !nextEl) {
+        nextEl = iframeDoc.querySelector(`[data-figma-name="s${nextNum}"]`) || iframeDoc.querySelector(`[data-figma-name="square${nextNum}"]`);
+        nextNum++;
       }
       
-      el.removeAttribute('data-eid');
-      el.removeAttribute('data-style-scope');
-    });
-
-    return { html: clone.innerHTML.trim(), css: modifiedCss };
+      if (prevEl && nextEl) {
+        const r1 = prevEl.getBoundingClientRect();
+        const r2 = nextEl.getBoundingClientRect();
+        return {
+          left: (r1.left + r2.left) / 2,
+          top: (r1.top + r2.top) / 2,
+          width: (r1.width + r2.width) / 2,
+          height: (r1.height + r2.height) / 2
+        };
+      } else if (prevEl) {
+        return prevEl.getBoundingClientRect();
+      } else if (nextEl) {
+        return nextEl.getBoundingClientRect();
+      }
+      
+      const memberBg = iframeDoc.querySelector('[data-figma-name="member_bg"]');
+      if (memberBg) {
+        const r = memberBg.getBoundingClientRect();
+        return { left: r.left + 100, top: r.top + 200, width: 80, height: 80 };
+      }
+      return { left: 100, top: 100, width: 80, height: 80 };
+    };
+    
+    for (let step = 0; step < totalRoll; step++) {
+      currentSquare = (currentSquare % 24) + 1;
+      const targetSq = currentSquare;
+      
+      setTimeout(() => {
+        const bounds = getSquarePosition(targetSq);
+        const parentRect = roleEl.parentElement.getBoundingClientRect();
+        const targetLeft = bounds.left - parentRect.left + bounds.width / 2 - roleEl.offsetWidth / 2;
+        const targetTop = bounds.top - parentRect.top + bounds.height / 2 - roleEl.offsetHeight / 2;
+        
+        roleEl.style.left = `${targetLeft}px`;
+        roleEl.style.top = `${targetTop}px`;
+      }, delay);
+      
+      delay += 200;
+    }
+    
+    window._currentSquare = currentSquare;
   }
 
   _getDoc() {
     try { return this.iframe.contentDocument || this.iframe.contentWindow?.document; }
     catch { return null; }
-  }
-
-  _startInlineEdit(el, isNumberOnly = true, isMyBetNode = false, originalFormat = '') {
-    const iframeDoc = this._getDoc();
-    if (!iframeDoc) return;
-    
-    if (el._isEditing) return;
-    el._isEditing = true;
-    
-    let originalText = el.textContent.trim();
-    let initialVal = originalText;
-    if (isMyBetNode) {
-      const match = originalText.match(/\d+/);
-      initialVal = match ? match[0] : '';
-    }
-    
-    const rect = el.getBoundingClientRect();
-    const style = iframeDoc.defaultView.getComputedStyle(el);
-    
-    const input = iframeDoc.createElement('input');
-    input.type = isNumberOnly ? 'number' : 'text';
-    input.value = initialVal;
-    
-    input.style.position = 'absolute';
-    input.style.left = `${rect.left + iframeDoc.documentElement.scrollLeft}px`;
-    input.style.top = `${rect.top + iframeDoc.documentElement.scrollTop}px`;
-    input.style.width = `${Math.max(rect.width + 20, 60)}px`;
-    input.style.height = `${rect.height + 4}px`;
-    input.style.fontFamily = style.fontFamily;
-    input.style.fontSize = style.fontSize;
-    input.style.fontWeight = style.fontWeight;
-    input.style.color = style.color;
-    input.style.textAlign = style.textAlign || 'center';
-    input.style.background = '#ffffff';
-    input.style.border = '2px solid #1a73e8';
-    input.style.borderRadius = '4px';
-    input.style.boxShadow = '0 2px 6px rgba(26,115,232,0.3)';
-    input.style.zIndex = '999999';
-    input.style.outline = 'none';
-    input.style.padding = '0 2px';
-    input.style.margin = '0';
-    
-    const originalOpacity = el.style.opacity;
-    el.style.opacity = '0';
-    
-    iframeDoc.body.appendChild(input);
-    input.focus();
-    input.select();
-    
-    const finishEdit = (save) => {
-      if (el._isEditing) {
-        el._isEditing = false;
-        if (save) {
-          const val = input.value.trim();
-          if (!isNumberOnly || /^\d+$/.test(val)) {
-            this._saveUndoState();
-            if (isMyBetNode) {
-              el.textContent = originalFormat.includes(':') ? `我已投注:${val}` : `我已投注 ${val}`;
-            } else {
-              el.textContent = val;
-            }
-            if (this.onContentChange) this.onContentChange();
-          }
-        }
-        el.style.opacity = originalOpacity;
-        input.remove();
-      }
-    };
-    
-    input.addEventListener('blur', () => finishEdit(true));
-    input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        finishEdit(true);
-      } else if (e.key === 'Escape') {
-        finishEdit(false);
-      }
-    });
   }
 }

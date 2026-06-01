@@ -28,7 +28,6 @@
 					</div>
 				</div>
 				<div class="game__banner"><p>國際足球賽事預測成功拿獎金</p></div>
-			<div class="game__banner"><p>國際足球賽事預測成功拿獎金</p></div>
 <div class="gameallawards">
 					<img src="/ingame-assets/images/info_award1.png" alt="總獎金" id="awardImage">
 				</div>
@@ -595,13 +594,14 @@ function initSwipers() {
   if (g_betGameSwiper) { try { g_betGameSwiper.destroy(true, true); } catch(e){} g_betGameSwiper = null; }
 
   if (window.Swiper) {
+    // 主畫面 Swiper
     if (document.querySelector('.gamemain-bet')) {
-      const mainSlideCount = document.querySelectorAll('.gamemain-bet .swiper-slide').length;
+      const mainSlideCount = document.querySelectorAll('.gamemain-bet > .swiper-wrapper > .swiper-slide:not(.swiper-slide-duplicate)').length;
       g_mainBetSwiper = new Swiper('.gamemain-bet', {
         slidesPerView: 3,
         centeredSlides: true,
         slideToClickedSlide: true,
-        loop: mainSlideCount > 3, // Disable loop when slides <= slidesPerView to prevent duplication
+        loop: mainSlideCount > 3,
         navigation: {
           nextEl: '#mainBetNext',
           prevEl: '#mainBetPrev',
@@ -609,8 +609,9 @@ function initSwipers() {
       });
     }
 
+    // 【修復 #5】分組賽 Swiper — 確保左右卡片內容顯示
     if (document.querySelector('#betPredictBox .betpage__betbox-bet')) {
-      const predSlideCount = document.querySelectorAll('#betPredictBox .betpage__betbox-bet .swiper-slide').length;
+      const predSlideCount = document.querySelectorAll('#betPredictBox .betpage__betbox-bet > .swiper-wrapper > .swiper-slide:not(.swiper-slide-duplicate)').length;
       g_betPredSwiper = new Swiper('#betPredictBox .betpage__betbox-bet', {
         slidesPerView: 3,
         centeredSlides: true,
@@ -625,6 +626,7 @@ function initSwipers() {
       });
     }
 
+    // 淘汰賽 Swiper
     if (document.querySelector('#betGameBox .betpage__betbox-bet')) {
       g_betGameSwiper = new Swiper('#betGameBox .betpage__betbox-bet', {
         slidesPerView: 2,
@@ -641,46 +643,63 @@ function initSwipers() {
 $(document).ready(function() {
   initSwipers();
 
-  // Gameswitch toggle
+  // ══════════════════════════════════════════════
+  // 賽事切換功能
+  // ══════════════════════════════════════════════
+
+  // Gameswitch 展開/收合
   $(document).on('click', '.gameswitch', function(e) {
     if ($(e.target).closest('.gameswitch__list').length) return;
     $('.gameswitch, .gameswitch__list').toggleClass('show');
   });
 
+  // 【修復 #7】切換賽季 → 同時更新上方 banner 文字
   $(document).on('click', '.switch__item', function() {
     $('.switch__item').removeClass('active');
     $(this).addClass('active');
     const src = $(this).find('img').attr('src');
     const alt = $(this).find('img').attr('alt');
+    // 更新 active 顯示的賽事圖片
     $('.gameswitch--active img').attr('src', src).attr('alt', alt);
+    // 更新 banner 文字為對應賽季名稱
+    $('.game__banner p').text(alt + ' — 預測成功拿獎金');
+    // 收合選單
     $('.gameswitch, .gameswitch__list').removeClass('show');
   });
 
-  // Buttons clicks: Question (Rules)
+  // ══════════════════════════════════════════════
+  // 【修復 #4】? 按鈕 → 打開活動說明頁
+  // ══════════════════════════════════════════════
   $(document).on('click', '.btn__question', function() {
     $('.popup, .ingame__popup--bg, .question').addClass('show');
     $('#mainBetNext, #mainBetPrev').hide();
   });
 
-  // Buttons clicks: Record
+  // 查看結果按鈕
   $(document).on('click', '.btn__record', function() {
     $('.popup, .ingame__popup--bg, .record').addClass('show');
     $('#mainBetNext, #mainBetPrev').hide();
   });
 
-  // Close popup
+  // ══════════════════════════════════════════════
+  // 【修復 #1】X 按鈕 / 背景點擊 → 返回上一頁（關閉彈窗）
+  // ══════════════════════════════════════════════
   $(document).on('click', '.btn-close, .ingame__popup--bg', function(e) {
     e.preventDefault();
+    // 關閉所有彈窗和背景遮罩
     $('.popup, .ingame__popup--bg, .popup__main').removeClass('show');
+    // 恢復主畫面的左右箭頭
     $('#mainBetNext, #mainBetPrev').show();
   });
 
-  // Main Bet Card click to open BetPage
+  // ══════════════════════════════════════════════
+  // 投注卡片點擊 → 打開投注彈窗
+  // ══════════════════════════════════════════════
   $(document).on('click', '.betbox__BetBtn', function() {
     $('.popup, .ingame__popup--bg, .betpage').addClass('show');
     $('#mainBetNext, #mainBetPrev').hide();
     
-    // Check if group stage or knockout stage
+    // 判斷分組賽還是淘汰賽
     const titleImg = $(this).closest('.betbox').find('.betbox__title img').attr('src') || '';
     const isGroup = titleImg.includes('group') || titleImg.includes('text_team1');
     
@@ -695,21 +714,115 @@ $(document).ready(function() {
       $('#editorBetPageTitleImg').show();
       $('#editorBetPageTitleWords').hide();
     }
+
+    // 【修復 #5】強制重新初始化分組賽 swiper，確保左右卡片正確顯示
+    setTimeout(function() {
+      if (g_betPredSwiper) {
+        g_betPredSwiper.update();
+      }
+      if (g_betGameSwiper) {
+        g_betGameSwiper.update();
+      }
+    }, 100);
   });
 
-  // Knockout stage team click selection
+  // 淘汰賽：點擊隊伍卡片切換選擇
   $(document).on('click', '#betGameWrapper .swiper-slide', function() {
     $('#betGameWrapper .swiper-slide').removeClass('swiper-slide-active').find('.betbox__nation').removeClass('tw');
     $(this).addClass('swiper-slide-active').find('.betbox__nation').addClass('tw');
   });
 
-  // Bet Page: Clear button
+  // ══════════════════════════════════════════════
+  // 【修復 #3】重新選擇按鈕 → 取消/清除所有押注
+  // ══════════════════════════════════════════════
   $(document).on('click', '.btn_betClear', function() {
-    $('.betNum').val('0');
-    $('.btn-reduce').addClass('off');
+    // 清除所有投注輸入
+    $('.betpage .betNum').val('0');
+    // 禁用所有減少按鈕
+    $('.betpage .btn-reduce').addClass('off');
+    // 淘汰賽：取消隊伍選擇
+    $('#betGameWrapper .swiper-slide').removeClass('swiper-slide-active');
+    // 視覺回饋
+    $(this).css('transform', 'scale(0.95)');
+    setTimeout(() => { $(this).css('transform', ''); }, 150);
   });
 
-  // Bet Page: Add / Reduce buttons
+  // ══════════════════════════════════════════════
+  // 【修復 #2】確定押注按鈕 → 送出押注
+  // ══════════════════════════════════════════════
+  $(document).on('click', '.btn_betSure', function() {
+    // 收集所有投注數據
+    var totalBets = 0;
+    var betDetails = [];
+    
+    // 分組賽投注
+    if ($('#betPredictBox').is(':visible')) {
+      $('#betPredictBox .betpage__betbox-bet .swiper-slide:not(.swiper-slide-duplicate)').each(function() {
+        var val = parseInt($(this).find('.betNum').val()) || 0;
+        if (val > 0) {
+          var teamName = $(this).find('.betbox__teamName p').text();
+          totalBets += val;
+          betDetails.push(teamName + ': ' + val);
+        }
+      });
+    }
+    
+    // 淘汰賽投注
+    if ($('#betGameBox').is(':visible')) {
+      var $activeSlide = $('#betGameWrapper .swiper-slide.swiper-slide-active');
+      if ($activeSlide.length) {
+        var val = parseInt($activeSlide.find('.betNum').val()) || 0;
+        if (val > 0) {
+          var teamName = $activeSlide.find('.betbox__teamName p').text();
+          totalBets += val;
+          betDetails.push(teamName + ': ' + val);
+        }
+      }
+    }
+
+    if (totalBets === 0) {
+      // 無投注時提示
+      var $note = $('.betpage__note');
+      $note.css('color', '#ff4444').text('⚠ 請先輸入要投注的數量！');
+      setTimeout(function() { $note.css('color', '').text('請輸入要投注的數量'); }, 2000);
+      return;
+    }
+
+    // 視覺回饋：按鈕按下效果
+    $(this).css({ transform: 'scale(0.95)', opacity: 0.7 });
+    
+    // 模擬投注成功
+    var $btn = $(this);
+    setTimeout(function() {
+      $btn.css({ transform: '', opacity: '' });
+      
+      // 更新持有數量（扣除投注數）
+      var currentAmount = parseInt($('#itemAmountDisplay').text().replace(/,/g, '')) || 0;
+      var newAmount = Math.max(0, currentAmount - totalBets);
+      var formattedAmount = newAmount.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+      $('#itemAmountDisplay').text(formattedAmount);
+      $('#betPageItemCount').text(formattedAmount);
+      
+      // 提示成功
+      var $note = $('.betpage__note');
+      $note.css('color', '#4cff4c').text('✓ 押注成功！共投注 ' + totalBets + ' 張');
+      
+      // 2 秒後關閉彈窗
+      setTimeout(function() {
+        $note.css('color', '').text('請輸入要投注的數量');
+        // 清除投注輸入
+        $('.betpage .betNum').val('0');
+        $('.betpage .btn-reduce').addClass('off');
+        // 關閉彈窗
+        $('.popup, .ingame__popup--bg, .popup__main').removeClass('show');
+        $('#mainBetNext, #mainBetPrev').show();
+      }, 1500);
+    }, 300);
+  });
+
+  // ══════════════════════════════════════════════
+  // 投注加減按鈕
+  // ══════════════════════════════════════════════
   $(document).on('click', '.betbox__betting .btn-add', function() {
     const $input = $(this).siblings('.betNum');
     let v = parseInt($input.val()) || 0;
@@ -739,7 +852,8 @@ $(document).ready(function() {
       $(this).siblings('.btn-reduce').removeClass('off');
     }
   });
-  // Reward claim button
+
+  // 領獎按鈕
   $(document).on('click', '#btnClaimReward', function() {
     $(this).find('.reward__claim-text').text('已領取！');
     $(this).css({opacity: 0.5, pointerEvents: 'none'});
@@ -749,11 +863,26 @@ $(document).ready(function() {
     }, 1200);
   });
 
-  // Add has-my-bet class to slides with myBets > 0
+  // ══════════════════════════════════════════════
+  // 【修復 #6】確保持有數字可見
+  // ══════════════════════════════════════════════
+  // 確保 p.num 有正確的 z-index 和可見性
+  $('.gameinfo .info__userHave p.num').css({
+    'position': 'relative',
+    'z-index': '2'
+  });
+
+  // 確保彈窗內持有數字也可見
+  $('.popup-bet .info__userHave p.num').css({
+    'position': 'relative',
+    'z-index': '2'
+  });
+
+  // 標記已投注的卡片
   setTimeout(function() {
     $('.gamemain-bet .swiper-slide').each(function() {
       var myBetText = $(this).find('.betbox__myBetNum p').text() || '';
-      var match = myBetText.match(/[d,]+/);
+      var match = myBetText.match(/[\d,]+/);
       if (match) {
         var num = parseInt(match[0].replace(/,/g, ''));
         if (num > 0) $(this).addClass('has-my-bet');

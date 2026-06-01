@@ -8,6 +8,30 @@
   -webkit-tap-highlight-color: rgba(0, 0, 0, 0);
   -webkit-tap-highlight-color: transparent;
   outline: none;
+
+  /* ===== 公版主題色彩 ===== */
+  --color-bg: #305EEF;
+  --color-primary: #1B88E1;
+  --color-primary-dark: #26296D;
+  --color-accent: #FFEA00;
+  --color-text: #fff;
+  --color-text-shadow: #096DC8;
+  --color-popup-bg: rgba(0, 0, 0, 0.8);
+  --color-popup-gradient-start: #1B88E1;
+  --color-popup-gradient-end: #2251A6;
+  --color-popup-content-bg: #26296D;
+  --color-popup-border: #FFE24A;
+  --color-popup-border-inner: #1CFFFF;
+  --color-scrollbar: rgba(255, 187, 42, 0.5);
+  --color-danger: #eb0000;
+  --color-fun: #f7f40a;
+  --color-switch-active: #1B88E1;
+  --color-switch-list-bg: #26296D;
+  --color-banner-text: #FFEA00;
+
+  /* ===== 公版字型 ===== */
+  --font-primary: "noto sans tc", "noto sans", "微軟正黑體", "Helvetica", "Arial", "PingFangTC-Light", "STHeitiTC-Light", "Microsoft JhengHei", sans-serif;
+  --font-display: "Chiron GoRound TC", var(--font-primary);
 }
 
 * {
@@ -43,7 +67,7 @@ img {
 }
 
 body {
-  background: #305EEF;
+  background: var(--color-bg);
 }
 
 .ingame__wrapper {
@@ -182,7 +206,7 @@ body {
   -webkit-box-align: center;
       -ms-flex-align: center;
           align-items: center;
-  background-color: #26296D;
+  background-color: var(--color-switch-list-bg);
   border-radius: 20px;
   display: none;
   padding: 3.3366700033%;
@@ -211,7 +235,7 @@ body {
   display: block;
 }
 .gameswitch .switch__item.active {
-  background-color: #1B88E1;
+  background-color: var(--color-switch-active);
   border-radius: 10px;
 }
 
@@ -243,7 +267,7 @@ body {
 .gameinfo .info__userHave p.text {
   position: relative;
   font-family: "Chiron GoRound TC", "noto sans tc", "noto sans", "微軟正黑體", "Helvetica", "Arial", "PingFangTC-Light", "STHeitiTC-Light", "Microsoft JhengHei", sans-serif;
-  color: #fff;
+  color: var(--color-text);
   font-size: calc(10px + (30 - 10) * (100vw - 768px) / 832);
   font-size: clamp(10px, 30 / 1400 * 100vw, 30px);
 }
@@ -281,7 +305,7 @@ body {
   width: 39.312039312%;
   position: relative;
   font-family: "Chiron GoRound TC", "noto sans tc", "noto sans", "微軟正黑體", "Helvetica", "Arial", "PingFangTC-Light", "STHeitiTC-Light", "Microsoft JhengHei", sans-serif;
-  color: #fff;
+  color: var(--color-text);
   text-align: center;
   font-weight: 500;
   font-size: calc(12px + (36 - 12) * (100vw - 768px) / 832);
@@ -331,7 +355,7 @@ body {
 .gameinfo .info__countdownTime p.value {
   position: relative;
   font-family: "Chiron GoRound TC", "noto sans tc", "noto sans", "微軟正黑體", "Helvetica", "Arial", "PingFangTC-Light", "STHeitiTC-Light", "Microsoft JhengHei", sans-serif;
-  color: #fff;
+  color: var(--color-text);
   font-size: calc(10px + (29 - 10) * (100vw - 768px) / 832);
   font-size: clamp(10px, 29 / 1400 * 100vw, 29px);
 }
@@ -383,7 +407,7 @@ body {
   z-index: 2;
 }
 .game__banner p {
-  color: #FFEA00;
+  color: var(--color-banner-text);
   font-weight: 700;
   font-family: "Chiron GoRound TC", "noto sans tc", "noto sans", "微軟正黑體", sans-serif;
   text-shadow: 0 2px 4px rgba(0, 0, 0, 0.5), 0 0 10px rgba(255, 234, 0, 0.3);
@@ -683,7 +707,7 @@ body {
   left: 2.0547945205%;
 }
 .gamemain-bet .swiper-slide .betbox__allBetNum p {
-  color: #FFEA00;
+  color: var(--color-accent);
   text-align: center;
   font-weight: bold;
   line-height: 1em;
@@ -720,7 +744,7 @@ body {
   left: 2.0547945205%;
 }
 .gamemain-bet .swiper-slide .betbox__myBetNum p {
-  color: #fff;
+  color: var(--color-text);
   text-align: center;
   font-weight: 400;
   line-height: 1em;
@@ -875,7 +899,7 @@ body {
   width: 100%;
   height: 100%;
   overflow: hidden;
-  background: rgba(0, 0, 0, 0.8);
+  background: var(--color-popup-bg);
   z-index: 1;
   visibility: hidden;
 }
@@ -927,13 +951,13 @@ body {
   position: absolute;
   top: 3.4898477157%;
   left: 3.5%;
-  background-image: -webkit-gradient(linear, left top, left bottom, from(#1B88E1), color-stop(10%, #2251A6), to(#2251A6));
-  background-image: linear-gradient(to bottom, #1B88E1 0%, #2251A6 10%, #2251A6 100%);
+  background-image: -webkit-gradient(linear, left top, left bottom, from(var(--color-popup-gradient-start)), color-stop(10%, var(--color-popup-gradient-end)), to(var(--color-popup-gradient-end)));
+  background-image: linear-gradient(to bottom, var(--color-popup-gradient-start) 0%, var(--color-popup-gradient-end) 10%, var(--color-popup-gradient-end) 100%);
   border-radius: 16px;
-  outline: 2px solid #FFE24A;
-  border: 2px solid #1CFFFF;
+  outline: 2px solid var(--color-popup-border);
+  border: 2px solid var(--color-popup-border-inner);
   padding: 2.0304568528% 2em 2.0304568528% 2em;
-  color: #FFF;
+  color: var(--color-text);
   line-height: 1.5em;
   overflow: hidden;
   z-index: 1;
@@ -980,7 +1004,7 @@ body {
 .popup-base .main {
   width: 100%;
   height: calc(100% - (1.5rem + 2px + 8px));
-  background-color: #26296D;
+  background-color: var(--color-popup-content-bg);
   -webkit-box-shadow: inset 0 0 0.5em rgba(0, 0, 0, 0.5);
           box-shadow: inset 0 0 0.5em rgba(0, 0, 0, 0.5);
   margin: 0 auto;

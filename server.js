@@ -455,7 +455,7 @@ app.get('/api/figma/auto-convert', async (req, res) => {
       const targetNode = checkData.nodes?.[normalizedId]?.document;
       console.log(`[Auto-Convert] Target node type: ${targetNode?.type}, name: "${targetNode?.name}", children: ${targetNode?.children?.length || 0}`);
       const isComplexNode = targetNode &&
-        (targetNode.type === 'FRAME' || targetNode.type === 'GROUP' || targetNode.type === 'COMPONENT' || targetNode.type === 'CANVAS') &&
+        (targetNode.type === 'FRAME' || targetNode.type === 'GROUP' || targetNode.type === 'COMPONENT' || targetNode.type === 'CANVAS' || targetNode.type === 'SECTION' || targetNode.type === 'COMPONENT_SET') &&
         targetNode.children && targetNode.children.length > 0;
 
       if (isComplexNode) {
@@ -528,12 +528,36 @@ app.get('/api/figma/auto-convert', async (req, res) => {
       return graphicTypes.includes(n.type);
     }
 
+    function hasNestedInteractive(n) {
+      if (!n) return false;
+      const type = n.type || '';
+      const nameLower = (n.name || '').toLowerCase();
+      if (type === 'TEXT' || type === 'INPUT' || type === 'BUTTON') return true;
+      if (nameLower.includes('btn') || nameLower.includes('button') || 
+          nameLower.includes('close') || nameLower.includes('betall') || 
+          nameLower.includes('reselect') || nameLower.includes('按鈕') ||
+          nameLower.includes('arrow') || nameLower.includes('switch') ||
+          nameLower.includes('question') || nameLower.includes('result') ||
+          nameLower.includes('record') || nameLower.includes('注意事項') ||
+          nameLower.includes('說明') || nameLower.includes('ok') ||
+          nameLower.includes('confirm') || nameLower.includes('cancel') ||
+          nameLower.includes('投注') || nameLower.includes('選擇') ||
+          nameLower.includes('?') || nameLower.includes('關閉')) return true;
+      if (n.children && n.children.length > 0) {
+        return n.children.some(child => hasNestedInteractive(child));
+      }
+      return false;
+    }
+
     function findExportableNodes(node, isParentGraphicOnly = false) {
       if (!node) return;
       
       const hasImageFill = node.fills && node.fills.some(f => f.type === 'IMAGE');
       const hasExportSettings = node.exportSettings && node.exportSettings.length > 0;
-      const graphicOnly = isGraphicOnly(node);
+      
+      const isGraphic = isGraphicOnly(node);
+      const hasInteractiveChildren = node.children && node.children.length > 0 && hasNestedInteractive(node);
+      const graphicOnly = isGraphic && !hasInteractiveChildren;
       
       if (hasImageFill || hasExportSettings || (graphicOnly && !isParentGraphicOnly)) {
         if (!exportIds.includes(node.id)) {

@@ -119,11 +119,27 @@ router.get('/api/local/scan', async (req, res) => {
   const ingamePath = LOCAL_DIR;
   try {
     const children = await scanDir(ingamePath);
+
+    // Load template info if available
+    let templateInfo = null;
+    try {
+      const templatePath = resolve(LOCAL_DIR, 'ingame-template.json');
+      const template = JSON.parse(await readFile(templatePath, 'utf-8'));
+      templateInfo = {
+        id: template.meta?.id,
+        name: template.meta?.name,
+        type: template.meta?.type,
+        version: template.version,
+        screens: template.screens?.map(s => ({ id: s.id, label: s.label, type: s.type })) || [],
+      };
+    } catch(e) { /* template not found, use default */ }
+
     const result = {
-      name: 'ingame 設計稿 (本地)',
+      name: templateInfo ? `${templateInfo.name} (本地)` : 'ingame 設計稿 (本地)',
       lastModified: new Date().toISOString(),
       version: 'local',
       thumbnailUrl: null,
+      template: templateInfo,
       document: {
         id: '0:0',
         name: 'Document',
@@ -199,6 +215,14 @@ router.get('/api/local/parse', async (req, res) => {
 
     // ── 5. Inject mock content for JS-populated containers ──
     let ingameConfig = null;
+    let ingameTemplate = null;
+    // Try loading ingame-template.json first (new format)
+    try {
+      const templatePath = resolve(LOCAL_DIR, 'ingame-template.json');
+      ingameTemplate = JSON.parse(await readFile(templatePath, 'utf-8'));
+    } catch(e) { /* template file not found, try legacy */ }
+
+    // Fallback to ingame-config.json (legacy format)
     try {
       const configPath = resolve(LOCAL_DIR, 'ingame-config.json');
       ingameConfig = JSON.parse(await readFile(configPath, 'utf-8'));
@@ -470,6 +494,12 @@ router.get('/api/local/parse', async (req, res) => {
     let combinedCss = '';
     const cssDir = resolve(LOCAL_DIR, 'style/css');
     const cssOrder = ['master_v2.css', 'style.css', 'game_view.css'];
+
+    // If template specifies a theme CSS, add it to the load order
+    if (ingameTemplate && ingameTemplate.theme && ingameTemplate.theme.themeCSS) {
+      cssOrder.push(ingameTemplate.theme.themeCSS);
+    }
+
     try {
       for (const cf of cssOrder) {
         const cssPath = join(cssDir, cf);
@@ -770,6 +800,74 @@ img[src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAA
 /* popup-bet (betpage) */
 .popup-bet {
   z-index: 1000 !important;
+}
+
+/* ── 【修復 #5】分組賽 betPredict 非 active slides 內容可見性 ── */
+/* 確保所有 betPredict swiper-slide 內的 betbox 和子元素都可見 */
+.popup .betpage__betbox.betPredict .betpage__betbox-bet .swiper-slide .betbox {
+  overflow: visible !important;
+}
+.popup .betpage__betbox.betPredict .betpage__betbox-bet .swiper-slide .betbox__nation,
+.popup .betpage__betbox.betPredict .betpage__betbox-bet .swiper-slide .betbox__nation img,
+.popup .betpage__betbox.betPredict .betpage__betbox-bet .swiper-slide .betbox__teamName,
+.popup .betpage__betbox.betPredict .betpage__betbox-bet .swiper-slide .betbox__allBetNum,
+.popup .betpage__betbox.betPredict .betpage__betbox-bet .swiper-slide .betbox__myBetNum {
+  visibility: visible !important;
+  opacity: 1 !important;
+}
+/* 確保非 active slides 的國旗圖片正確顯示 */
+.popup .betpage__betbox.betPredict .betpage__betbox-bet .swiper-slide .betbox__nation img {
+  display: block !important;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+/* 確保非 active slides 的文字可見 */
+.popup .betpage__betbox.betPredict .betpage__betbox-bet .swiper-slide .betbox__allBetNum p,
+.popup .betpage__betbox.betPredict .betpage__betbox-bet .swiper-slide .betbox__myBetNum p {
+  visibility: visible !important;
+  opacity: 1 !important;
+}
+/* 非 active slides 的投注控制只隱藏按鈕，不隱藏數字 */
+.popup .betpage__betbox.betPredict .betpage__betbox-bet .swiper-slide .betbox__betting {
+  visibility: visible !important;
+  opacity: 1 !important;
+}
+/* betGame (淘汰賽) 同樣修復 */
+.popup .betpage__betbox.betGame .betpage__betbox-bet .swiper-slide .betbox__nation img {
+  display: block !important;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+/* ── 【修復 #6】持有數字可見性 ── */
+.gameinfo .info__userHave p.num {
+  position: relative !important;
+  z-index: 2 !important;
+  visibility: visible !important;
+  opacity: 1 !important;
+}
+.popup-bet .info__userHave p.num {
+  position: relative !important;
+  z-index: 2 !important;
+  visibility: visible !important;
+  opacity: 1 !important;
+}
+
+/* ── 按鈕 hover 效果 ── */
+.btn_betClear,
+.btn_betSure {
+  cursor: pointer;
+  transition: transform 0.15s ease, filter 0.15s ease;
+}
+.btn_betClear:hover,
+.btn_betSure:hover {
+  filter: brightness(1.15);
+}
+.btn_betClear:active,
+.btn_betSure:active {
+  transform: scale(0.95);
 }
 
 /* ── Banner title ── */

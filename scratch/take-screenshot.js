@@ -58,15 +58,6 @@ async function run() {
     throw new Error('Could not get iframe frame!');
   }
 
-  console.log('Taking screenshot of the main page (group stage)...');
-  const screenshotDir = './screenshots';
-  if (!fs.existsSync(screenshotDir)) {
-    fs.mkdirSync(screenshotDir);
-  }
-  const mainPagePath = path.join(screenshotDir, 'main_page_group_stage.png');
-  await page.screenshot({ path: mainPagePath });
-  console.log(`Main page screenshot saved to ${mainPagePath}`);
-
   console.log('Locating betting buttons in iframe...');
   await frame.waitForSelector('.betbox__BetBtn', { timeout: 5000 });
   
@@ -83,10 +74,14 @@ async function run() {
 
   await new Promise(r => setTimeout(r, 1000)); // Wait for popup transition
 
-  console.log('Taking screenshot of the betting popup...');
-  const popupPath = path.join(screenshotDir, 'betting_popup.png');
-  await page.screenshot({ path: popupPath });
-  console.log(`Popup screenshot saved to ${popupPath}`);
+  console.log('Taking screenshot...');
+  const screenshotDir = './screenshots';
+  if (!fs.existsSync(screenshotDir)) {
+    fs.mkdirSync(screenshotDir);
+  }
+  const screenshotPath = path.join(screenshotDir, 'betting_popup_verification.png');
+  await page.screenshot({ path: screenshotPath });
+  console.log(`Screenshot saved to ${screenshotPath}`);
 
   await browser.close();
 }
