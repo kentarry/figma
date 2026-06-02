@@ -190,6 +190,17 @@ export class VisualEditor {
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<script>
+// Early broken image fallback capture to prevent default broken image icon
+document.addEventListener('error', function(e) {
+  if (e.target.tagName === 'IMG') {
+    e.target.onerror = null;
+    e.target.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+    e.target.style.background = '#333';
+    e.target.style.objectFit = 'contain';
+  }
+}, true);
+</script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chiron+GoRound+TC:wght@200..900&family=Noto+Sans+TC:wght@100..900&family=Noto+Sans:ital,wght@0,100..900;1,100..900&display=swap">
@@ -205,7 +216,7 @@ html, body {
   height: 100% !important;
   margin: 0 !important;
   padding: 0 !important;
-  overflow: auto !important;
+  overflow: hidden !important;
 }
 .ingame__popup--bg,
 .popup {
@@ -867,6 +878,7 @@ $(document).ready(function() {
 
   /** Clean up any previously injected UI elements from betting cards (delegates to WorldCupScreens). */
   _injectBetButtons(doc) {
+    if (!this.isWorldCup) return;
     WorldCupScreens.injectBetButtons(doc);
   }
 
@@ -2332,10 +2344,12 @@ $(document).ready(function() {
     if (!win) return;
 
     // ── Part 1: Game-specific screen switching (World Cup plugin, jQuery path) ──
-    WorldCupScreens.setScreen(doc, win, screenType, {
-      showQuestionPopup: (d) => this._showQuestionPopup(d),
-      showRecordPopup: (d) => this._showRecordPopup(d)
-    });
+    if (this.isWorldCup) {
+      WorldCupScreens.setScreen(doc, win, screenType, {
+        showQuestionPopup: (d) => this._showQuestionPopup(d),
+        showRecordPopup: (d) => this._showRecordPopup(d)
+      });
+    }
 
     // ── Part 2: Vanilla DOM fallback (when jQuery is not available) ──
     if (!win.$) {

@@ -646,6 +646,9 @@ export class EditorView {
 
   _loadEditorView(code, tree) {
     this.visualEditor.loadCode(code.html, code.css);
+    
+    // Re-populate the screen selector dropdown with the current parsed tree screens
+    this.populateScreenSelector(tree);
 
     document.getElementById('code-html').textContent = code.html;
     document.getElementById('code-css').textContent = code.css;
@@ -832,6 +835,8 @@ export class EditorView {
     // Whitelist patterns for friendly labels
     const SCREEN_LABELS = [
       { pattern: '主畫面', label: '主畫面' },
+      { pattern: 'ingame', label: '主畫面 (ingame)' },
+      { pattern: 'in-game', label: '主畫面 (in-game)' },
       { pattern: '投注畫面1', label: '投注畫面 (分組賽)' },
       { pattern: '投注畫面2', label: '投注畫面 (淘汰賽)' },
     ];
@@ -881,8 +886,10 @@ export class EditorView {
 
     // Sort screens to prioritize "主畫面" (main screen) at the top
     screens.sort((a, b) => {
-      const aMain = a.value.includes('主畫面') || a.value.toLowerCase().includes('main');
-      const bMain = b.value.includes('主畫面') || b.value.toLowerCase().includes('main');
+      const aLower = a.value.toLowerCase();
+      const bLower = b.value.toLowerCase();
+      const aMain = a.value.includes('主畫面') || aLower.includes('main') || aLower.includes('ingame') || aLower.includes('in-game');
+      const bMain = b.value.includes('主畫面') || bLower.includes('main') || bLower.includes('ingame') || bLower.includes('in-game');
       if (aMain && !bMain) return -1;
       if (!aMain && bMain) return 1;
       return 0;
@@ -1118,27 +1125,165 @@ export class EditorView {
     }
   }
 
+  collectImageUrlsAndNames(htmlContent, cssContent) {
+    const images = [];
+    const processedUrls = new Set();
+    const urlToFigmaNameMap = new Map();
+    const usedFilenames = new Set();
+
+    const iframeDoc = this.visualEditor?.iframe?.contentDocument;
+    if (iframeDoc) {
+      iframeDoc.querySelectorAll('[data-figma-name]').forEach(el => {
+        const figmaName = el.getAttribute('data-figma-name');
+        if (!figmaName) return;
+
+        // Handle <img> src
+        if (el.tagName.toLowerCase() === 'img') {
+          const srcAttr = el.getAttribute('src');
+          if (srcAttr && (srcAttr.startsWith('/api/figma/image-proxy') || srcAttr.includes('figma'))) {
+            urlToFigmaNameMap.set(srcAttr, figmaName);
+            try {
+              const urlObj = new URL(srcAttr, window.location.origin);
+              const relativePath = urlObj.pathname + urlObj.search;
+              urlToFigmaNameMap.set(relativePath, figmaName);
+            } catch(e){}
+          }
+        }
+
+        // Handle background-image
+        const bgImg = el.style.backgroundImage || window.getComputedStyle(el).backgroundImage;
+        if (bgImg && bgImg !== 'none') {
+          const match = bgImg.match(/url\(['"]?([^'"]+)['"]?\)/i);
+          if (match) {
+            const bgUrl = match[1];
+            if (bgUrl.startsWith('/api/figma/image-proxy') || bgUrl.includes('figma')) {
+              urlToFigmaNameMap.set(bgUrl, figmaName);
+              try {
+                const urlObj = new URL(bgUrl, window.location.origin);
+                const relativePath = urlObj.pathname + urlObj.search;
+                urlToFigmaNameMap.set(relativePath, figmaName);
+              } catch(e){}
+            }
+          }
+        }
+      });
+    }
+
+    // Scan HTML for img tags
+    const imgSrcRegex = /<img[^>]+src=["']([^"']+)["']/gi;
+    let match;
+    while ((match = imgSrcRegex.exec(htmlContent)) !== null) {
+      const src = match[1];
+      if (processedUrls.has(src)) continue;
+      processedUrls.add(src);
+
+      if (src.startsWith('/api/figma/image-proxy') || src.includes('figma')) {
+        let figmaName = null;
+        for (const [key, name] of urlToFigmaNameMap.entries()) {
+          if (src === key || src.includes(key) || key.includes(src)) {
+            figmaName = name;
+            break;
+          }
+        }
+        let filename = '';
+        if (figmaName) {
+          filename = figmaName.trim().replace(/[/\\?%*:|"<>\s]/g, '_');
+          if (!filename.match(/\.(png|jpg|jpeg|gif|svg|webp)$/i)) filename += '.png';
+        } else {
+          try {
+            const urlObj = new URL(src, window.location.origin);
+            const originalUrl = urlObj.searchParams.get('url') || src;
+            filename = originalUrl.split('/').pop().split('?')[0] || 'image.png';
+            if (!filename.match(/\.(png|jpg|jpeg|gif|svg|webp)$/i)) filename += '.png';
+          } catch(e) {
+            filename = 'image.png';
+          }
+        }
+        
+        let finalFilename = filename;
+        let baseName = finalFilename.substring(0, finalFilename.lastIndexOf('.'));
+        let ext = finalFilename.substring(finalFilename.lastIndexOf('.'));
+        let count = 1;
+        while (usedFilenames.has(finalFilename)) {
+          finalFilename = `${baseName}_${count}${ext}`;
+          count++;
+        }
+        usedFilenames.add(finalFilename);
+        images.push({ url: src, filename: finalFilename });
+      }
+    }
+
+    // Scan CSS for background-image
+    const bgUrlRegex = /url\(['"]?(\/api\/figma\/[^'"\)\s]+)['"]?\)/gi;
+    const allContent = htmlContent + '\n' + cssContent;
+    while ((match = bgUrlRegex.exec(allContent)) !== null) {
+      const src = match[1];
+      if (processedUrls.has(src)) continue;
+      processedUrls.add(src);
+
+      let figmaName = null;
+      for (const [key, name] of urlToFigmaNameMap.entries()) {
+        if (src === key || src.includes(key) || key.includes(src)) {
+          figmaName = name;
+          break;
+        }
+      }
+      let filename = '';
+      if (figmaName) {
+        filename = figmaName.trim().replace(/[/\\?%*:|"<>\s]/g, '_');
+        if (!filename.match(/\.(png|jpg|jpeg|gif|svg|webp)$/i)) filename += '.png';
+      } else {
+        filename = 'bg.png';
+      }
+
+      let finalFilename = filename;
+      let baseName = finalFilename.substring(0, finalFilename.lastIndexOf('.'));
+      let ext = finalFilename.substring(finalFilename.lastIndexOf('.'));
+      let count = 1;
+      while (usedFilenames.has(finalFilename)) {
+        finalFilename = `${baseName}_${count}${ext}`;
+        count++;
+      }
+      usedFilenames.add(finalFilename);
+      images.push({ url: src, filename: finalFilename });
+    }
+
+    return images;
+  }
+
   async _saveToServer() {
-    if (!this.app.state.isLocalMode || !this.app.state.activeFilePath) return;
+    const activePath = this.app.state.activeFilePath || 'index.aspx';
     await this._ensureBackup();
     this._setSaveStatus('saving');
     try {
       const code = this.visualEditor.getModifiedCode();
       // Update in-memory state
-      if (this.app.state.localFiles[this.app.state.activeFilePath]) {
-        this.app.state.localFiles[this.app.state.activeFilePath].html = code.html;
-        this.app.state.localFiles[this.app.state.activeFilePath].css = code.css;
+      if (this.app.state.localFiles && this.app.state.localFiles[activePath]) {
+        this.app.state.localFiles[activePath].html = code.html;
+        this.app.state.localFiles[activePath].css = code.css;
       }
       this.app.state.generatedCode = { html: code.html, css: code.css };
+
+      // Collect image proxy URLs and filenames to send to the server
+      const imagesList = this.collectImageUrlsAndNames(code.html, code.css);
 
       const res = await fetch('/api/local/save', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: this.app.state.activeFilePath, html: code.html, css: code.css })
+        body: JSON.stringify({ 
+          path: activePath, 
+          html: code.html, 
+          css: code.css,
+          images: imagesList
+        })
       });
       if (res.ok) {
         this.app._hasUnsavedChanges = false;
         this._setSaveStatus('saved');
+        
+        // Refresh local images list in the background
+        this.app.loadLocalImagesList().catch(() => {});
+
         // Update code panels
         document.getElementById('code-html').textContent = code.html;
         document.getElementById('code-css').textContent = code.css;

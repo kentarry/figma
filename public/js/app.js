@@ -20,6 +20,7 @@ class App {
       generatedPrompt: '',
       screenNodes: {},
       screenImages: {},
+      localImagesMap: new Map(),
     };
 
     // Device presets
@@ -84,6 +85,7 @@ class App {
     this._initKeyboardShortcuts();
     this._initImageErrorPanel();
     this.connectView.restoreToken();
+    this.loadLocalImagesList();
   }
 
   _initLucide() {
@@ -148,6 +150,18 @@ class App {
     if (nav) nav.classList.add('active');
 
     this.state.currentView = viewId;
+
+    if (viewId === 'view-editor') {
+      setTimeout(() => {
+        if (this.visualEditor) {
+          const zoomPercent = this.visualEditor.fitToScreen();
+          const zoomEl = document.getElementById('zoom-level');
+          if (zoomEl && zoomPercent) {
+            zoomEl.textContent = `${zoomPercent}%`;
+          }
+        }
+      }, 150);
+    }
   }
 
   enableNav(viewId) {
@@ -328,7 +342,31 @@ class App {
     this.promptView.load(prompt);
   }
 
-  // ─── Figma Image/Position Helpers ───
+  async loadLocalImagesList() {
+    if (this._localImagesPromise) return this._localImagesPromise;
+    this._localImagesPromise = (async () => {
+      try {
+        const res = await fetch('/api/local/images-list');
+        if (res.ok) {
+          const data = await res.json();
+          const map = new Map();
+          if (Array.isArray(data.images)) {
+            for (const path of data.images) {
+              const filename = path.split('/').pop();
+              const key = filename.toLowerCase().replace(/\.(png|jpg|jpeg|gif|svg)$/i, '');
+              map.set(key, path);
+            }
+          }
+          this.state.localImagesMap = map;
+          console.log(`[App] Loaded ${map.size} local image mappings.`);
+        }
+      } catch (e) {
+        console.warn('[App] Failed to load local images list:', e.message);
+        this.state.localImagesMap = new Map();
+      }
+    })();
+    return this._localImagesPromise;
+  }
 
   /**
    * Recursively walk the parsed tree and inject Figma-exported image URLs
@@ -417,11 +455,22 @@ class App {
             }
           }
         } else {
-          // Fallback: if node name looks like a .png file, try local ingame-assets path
+          // Fallback: try local ingame-assets path, checking nodeName with/without extension
           const nodeName = (node.name || '').trim();
-          if (nodeName.match(/\.(png|jpg|jpeg|gif|svg)$/i)) {
-            const localUrl = `/ingame-assets/images/${nodeName}`;
+          const cleanKey = nodeName.toLowerCase().replace(/\.(png|jpg|jpeg|gif|svg)$/i, '');
+          const localImagesMap = this.state.localImagesMap || new Map();
+          
+          if (localImagesMap.has(cleanKey)) {
+            const mappedPath = localImagesMap.get(cleanKey);
+            const localUrl = `/ingame-assets/images/${mappedPath}`;
             node.styles = node.styles || {};
+            
+            // Clean up styling to prevent borders or color backgrounds hiding the PNG
+            delete node.styles.border;
+            delete node.styles.outline;
+            delete node.styles['background-color'];
+            delete node.styles['background'];
+            
             node.styles['background-image'] = `url('${localUrl}')`;
             node.styles['background-size'] = node.styles['background-size'] || 'contain';
             node.styles['background-position'] = node.styles['background-position'] || 'center';
@@ -429,9 +478,14 @@ class App {
             node.imageUrl = localUrl;
             node.hasImage = true;
             _stats.matched++;
-            console.log(`[_applyImageUrls] Fallback local image for "${nodeName}": ${localUrl}`);
+            console.log(`[_applyImageUrls] Fallback local image for "${nodeName}" matched to: ${localUrl}`);
           } else {
-            _stats.missingUrl.push(node.id || '(no id)');
+            console.log(`[_applyImageUrls] Fallback local image skipped for "${nodeName}" (file does not exist locally)`);
+            if (node.styles) {
+              delete node.styles['background-image'];
+            }
+            node.imageUrl = '';
+            node.hasImage = false;
           }
         }
       }

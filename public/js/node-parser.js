@@ -60,7 +60,71 @@ export class NodeParser {
         .filter(Boolean);
     }
 
+    if (depth === 0) {
+      this.deduplicateTextNodes(node);
+    }
+
     return node;
+  }
+
+  deduplicateTextNodes(root) {
+    if (!root) return;
+    const allTextNodes = [];
+    const collectTextNodes = (node, parent) => {
+      if (!node) return;
+      if (node.type === 'TEXT') {
+        allTextNodes.push({ node, parent });
+      }
+      if (node.children) {
+        for (const child of node.children) {
+          collectTextNodes(child, node);
+        }
+      }
+    };
+    collectTextNodes(root, null);
+
+    const toRemove = new Set();
+
+    for (let i = 0; i < allTextNodes.length; i++) {
+      const itemA = allTextNodes[i];
+      if (toRemove.has(itemA.node)) continue;
+
+      for (let j = i + 1; j < allTextNodes.length; j++) {
+        const itemB = allTextNodes[j];
+        if (toRemove.has(itemB.node)) continue;
+
+        const textA = (itemA.node.characters || '').trim();
+        const textB = (itemB.node.characters || '').trim();
+
+        if (textA === textB && itemA.node.bounds && itemB.node.bounds) {
+          const bA = itemA.node.bounds;
+          const bB = itemB.node.bounds;
+          const dx = Math.abs(bA.x - bB.x);
+          const dy = Math.abs(bA.y - bB.y);
+          const dw = Math.abs(bA.width - bB.width);
+          const dh = Math.abs(bA.height - bB.height);
+
+          if (dx <= 6 && dy <= 6 && dw <= 6 && dh <= 6) {
+            toRemove.add(itemB.node);
+          }
+        }
+      }
+    }
+
+    const removeFromTree = (node) => {
+      if (!node || !node.children) return;
+      node.children = node.children.filter(child => {
+        if (toRemove.has(child)) {
+          console.log(`[NodeParser] Global deduplicated overlapping text node: "${child.characters}" (${child.id})`);
+          return false;
+        }
+        return true;
+      });
+      for (const child of node.children) {
+        removeFromTree(child);
+      }
+    };
+    removeFromTree(root);
   }
 
   extractStyles(node, depth) {

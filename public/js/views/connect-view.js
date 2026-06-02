@@ -229,6 +229,7 @@ export class ConnectView {
     if (parsed.nodeId) {
       btnText.textContent = '一鍵切版中...';
       try {
+        await this.app.loadLocalImagesList();
         this.app.setProgress(5);
         const step1 = addStep('驗證 Token...');
         await new Promise(r => setTimeout(r, 200));
@@ -443,11 +444,11 @@ export class ConnectView {
           setTimeout(() => {
             this.app.visualEditor.setDevicePreset(customPreset);
             document.querySelectorAll('.device-btn').forEach(b => b.classList.remove('active'));
-             // Set zoom to 100% initially as requested by the user
+             // Set zoom to fit screen initially as requested by the user
              requestAnimationFrame(() => {
-               this.app.visualEditor.setZoom(100);
+               const zoomPercent = this.app.visualEditor.fitToScreen();
                const zoomLabel = document.getElementById('zoom-level');
-               if (zoomLabel) zoomLabel.textContent = '100%';
+               if (zoomLabel && zoomPercent) zoomLabel.textContent = `${zoomPercent}%`;
              });
           }, 1200);
         }

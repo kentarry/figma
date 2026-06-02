@@ -1,6 +1,8 @@
 @echo off
 chcp 65001 >nul
 title Figma to Code (Local Mode)
+setlocal enabledelayedexpansion
+pushd "%~dp0"
 
 :: Check Node.js
 where node >nul 2>&1
@@ -20,10 +22,10 @@ if not exist "node_modules" (
 
 :: Folder Selection Dialog using Node.js script
 echo [INFO] Opening folder selection dialog...
-node select-folder.js > temp_dir.txt
+node "%~dp0select-folder.js" > "%~dp0temp_dir.txt"
 
-set /p SELECTED_DIR=<temp_dir.txt
-del temp_dir.txt
+set /p SELECTED_DIR=<"%~dp0temp_dir.txt"
+del "%~dp0temp_dir.txt"
 
 if "%SELECTED_DIR%"=="CANCELLED" (
     echo [INFO] User cancelled folder selection.
@@ -59,5 +61,12 @@ echo ===================================================
 echo.
 
 :: Start server
-node server.js
+node "%~dp0server.js"
+if errorlevel 1 (
+    echo.
+    echo [ERROR] Server exited with code %errorlevel%.
+    pause
+)
+popd
+endlocal
 

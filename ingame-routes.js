@@ -160,6 +160,47 @@ router.get('/api/local/scan', async (req, res) => {
   }
 });
 
+// List all files in local images directory recursively
+router.get('/api/local/images-list', async (req, res) => {
+  const imagesDir = join(LOCAL_DIR, 'images');
+  try {
+    const listFiles = async (dir) => {
+      let results = [];
+      let list = [];
+      try {
+        list = await readdir(dir, { withFileTypes: true });
+      } catch (e) {
+        return [];
+      }
+      for (const file of list) {
+        const filePath = join(dir, file.name);
+        if (file.isDirectory()) {
+          const subResults = await listFiles(filePath);
+          results = results.concat(subResults);
+        } else {
+          // Normalize path separators and get relative path from imagesDir
+          const relPath = filePath.substring(imagesDir.length + 1).replace(/\\/g, '/');
+          results.push(relPath);
+        }
+      }
+      return results;
+    };
+
+    // Check if LOCAL_DIR/images exists
+    try {
+      await access(imagesDir);
+    } catch {
+      return res.json({ images: [] });
+    }
+
+    const images = await listFiles(imagesDir);
+    res.json({ images });
+  } catch (err) {
+    console.error('[images-list] Error listing images:', err.message);
+    res.status(500).json({ error: 'Failed to list images' });
+  }
+});
+
 // Read local file content
 router.get('/api/local/file', async (req, res) => {
   const { path: filePath } = req.query;
@@ -1164,13 +1205,73 @@ router.post('/api/local/backup', async (req, res) => {
 
 // POST /api/local/save — save edited HTML & CSS to disk (non-destructive)
 router.post('/api/local/save', async (req, res) => {
-  const { path: filePath, html, css } = req.body;
+  const { path: filePath, html: rawHtml, css: rawCss, images } = req.body;
   if (!filePath) return res.status(400).json({ error: 'Missing path.' });
 
   const fullPath = safeguardPath(filePath);
   if (!fullPath) return res.status(403).json({ error: 'Invalid path.' });
 
   try {
+    let html = rawHtml;
+    let css = rawCss;
+
+    // 1. Rewrite figma proxy image URLs to relative paths & save images to disk
+    if (Array.isArray(images) && images.length > 0) {
+      const imagesDir = resolve(LOCAL_DIR, 'images');
+      // Ensure images directory exists
+      try {
+        await mkdir(imagesDir, { recursive: true });
+      } catch (e) {}
+
+      for (const img of images) {
+        if (!img.url || !img.filename) continue;
+
+        // Clean filename to prevent path traversal
+        const safeFilename = img.filename.replace(/[/\\?%*:|"<>\s]/g, '_');
+
+        // Rewrite in HTML and CSS
+        if (html !== undefined) {
+          html = html.split(img.url).join('images/' + safeFilename);
+          try {
+            const urlObj = new URL(img.url, 'http://localhost');
+            const relativePath = urlObj.pathname + urlObj.search;
+            html = html.split(relativePath).join('images/' + safeFilename);
+          } catch(e){}
+        }
+        if (css !== undefined) {
+          css = css.split(img.url).join('images/' + safeFilename);
+          try {
+            const urlObj = new URL(img.url, 'http://localhost');
+            const relativePath = urlObj.pathname + urlObj.search;
+            css = css.split(relativePath).join('images/' + safeFilename);
+          } catch(e){}
+        }
+
+        // Download and save the image asynchronously to prevent blocking the HTTP response
+        const targetImagePath = resolve(imagesDir, safeFilename);
+        
+        let downloadUrl = img.url;
+        if (downloadUrl.startsWith('/')) {
+          const port = process.env.PORT || 3000;
+          downloadUrl = `http://localhost:${port}${downloadUrl}`;
+        }
+
+        // Fetch and write the file
+        fetch(downloadUrl)
+          .then(async (imgRes) => {
+            if (imgRes.ok) {
+              const buffer = Buffer.from(await imgRes.arrayBuffer());
+              await writeFile(targetImagePath, buffer);
+              console.log(`[Save API] Successfully downloaded and saved image: ${safeFilename}`);
+            } else {
+              console.warn(`[Save API] Failed to download image ${safeFilename}: HTTP ${imgRes.status}`);
+            }
+          })
+          .catch(err => {
+            console.error(`[Save API] Error downloading image ${safeFilename}:`, err.message);
+          });
+      }
+    }
     // 1. Keep preview files for compatibility
     const previewHtmlPath = resolve(LOCAL_DIR, `${filePath.replace(/\.\./g, '')}.preview.html`);
     if (html !== undefined) {

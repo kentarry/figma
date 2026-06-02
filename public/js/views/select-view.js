@@ -380,6 +380,9 @@ export class SelectView {
     const originalNodeIds = [...this.app.state.selectedNodes];
     if (!originalNodeIds.length) return;
 
+    // Load local images list to ensure mapping is ready
+    await this.app.loadLocalImagesList();
+
     // Filter out redundant child nodes if their parent/ancestor is already selected
     const selectedSet = new Set(originalNodeIds);
     const nodeIds = [];
@@ -542,10 +545,10 @@ export class SelectView {
       this.app._loadEditorView(code, firstTree);
       this.app._loadPromptView(prompt);
 
-      // Show at 100% zoom initially when conversion/slicing is done
-      this.app.visualEditor.setZoom(100);
+      // Show at zoom-to-fit initially when conversion/slicing is done
+      const zoomPercent = this.app.visualEditor.fitToScreen();
       const zoomLabel = document.getElementById('zoom-level');
-      if (zoomLabel) zoomLabel.textContent = '100%';
+      if (zoomLabel && zoomPercent) zoomLabel.textContent = `${zoomPercent}%`;
 
       this.app.toast('轉換完成！', 'success');
       setTimeout(() => this.app.showView('view-editor'), 400);
@@ -682,10 +685,10 @@ export class SelectView {
       }
     }
 
-    // Show at 100% zoom initially when conversion/slicing is done
-    this.app.visualEditor.setZoom(100);
+    // Show at zoom-to-fit initially when conversion/slicing is done
+    const zoomPercent = this.app.visualEditor.fitToScreen();
     const zoomLabel = document.getElementById('zoom-level');
-    if (zoomLabel) zoomLabel.textContent = '100%';
+    if (zoomLabel && zoomPercent) zoomLabel.textContent = `${zoomPercent}%`;
 
     this.app.toast('本地檔案轉換完成！', 'success');
     setTimeout(() => this.app.showView('view-editor'), 400);

@@ -46,7 +46,7 @@ export class ScreenManager {
         // Find main screen: matches '主畫面' or case-insensitive synonyms
         const mainEl = topList.find(el => {
           const name = (el.getAttribute('data-figma-name') || '').toLowerCase();
-          return name.includes('主畫面') || name.includes('main') || name.includes('desktop') || name.includes('home');
+          return name.includes('主畫面') || name.includes('main') || name.includes('desktop') || name.includes('home') || name.includes('ingame') || name.includes('in-game') || name.includes('game');
         });
         if (mainEl) {
           this.resolvedScreenNames.main = mainEl.getAttribute('data-figma-name');
@@ -118,10 +118,17 @@ export class ScreenManager {
     );
 
     // Find the anchor main screen element (prioritize matched name, fallback to first frame-like layer)
-    const mainScreenEl = Array.from(topChildren).find(el =>
-      (el.getAttribute('data-figma-name') || '').includes('主畫面') ||
-      el.getAttribute('data-figma-name') === this.resolvedScreenNames.main
-    ) || Array.from(topChildren).find(el => {
+    const mainScreenEl = Array.from(topChildren).find(el => {
+      const fname = (el.getAttribute('data-figma-name') || '').toLowerCase();
+      return fname.includes('主畫面') ||
+             fname.includes('main') ||
+             fname.includes('desktop') ||
+             fname.includes('home') ||
+             fname.includes('ingame') ||
+             fname.includes('in-game') ||
+             fname.includes('game') ||
+             el.getAttribute('data-figma-name') === this.resolvedScreenNames.main;
+    }) || Array.from(topChildren).find(el => {
       const isFrameOrGroup = el.classList.contains('frame') || el.classList.contains('group') || el.tagName.toLowerCase() === 'div';
       const w = el.offsetWidth || 0;
       return isFrameOrGroup && w > 200;
@@ -132,6 +139,8 @@ export class ScreenManager {
     // Determine if the selected screen is a popup overlay
     const isSelectedPopup = screenType !== mainScreenName && (
       screenType.includes('投注') ||
+      screenType.includes('材料合成') ||
+      screenType.includes('合成') ||
       screenType.toLowerCase().includes('popup') ||
       screenType.toLowerCase().includes('modal') ||
       screenType.toLowerCase().includes('dialog') ||

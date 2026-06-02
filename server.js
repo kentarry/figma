@@ -310,6 +310,9 @@ app.get('/api/figma/image-proxy', async (req, res) => {
     const allowedDomains = ['s3-alpha-sig.figma.com', 'figma-alpha-sig.s3.amazonaws.com', 'figma.com'];
     const isAllowed = allowedDomains.some(domain => 
       parsedUrl.hostname === domain || parsedUrl.hostname.endsWith('.' + domain)
+    ) || (
+      parsedUrl.hostname.endsWith('.amazonaws.com') && 
+      parsedUrl.hostname.includes('figma')
     );
     if (!isAllowed) {
       console.warn(`[SSRF Blocked] URL: ${url}`);
@@ -528,23 +531,36 @@ app.get('/api/figma/auto-convert', async (req, res) => {
       return graphicTypes.includes(n.type);
     }
 
-    function hasNestedInteractive(n) {
+    function hasNestedInteractive(n, isRootCheck = true) {
       if (!n) return false;
       const type = n.type || '';
       const nameLower = (n.name || '').toLowerCase();
-      if (type === 'TEXT' || type === 'INPUT' || type === 'BUTTON') return true;
-      if (nameLower.includes('btn') || nameLower.includes('button') || 
-          nameLower.includes('close') || nameLower.includes('betall') || 
-          nameLower.includes('reselect') || nameLower.includes('按鈕') ||
-          nameLower.includes('arrow') || nameLower.includes('switch') ||
-          nameLower.includes('question') || nameLower.includes('result') ||
-          nameLower.includes('record') || nameLower.includes('注意事項') ||
-          nameLower.includes('說明') || nameLower.includes('ok') ||
-          nameLower.includes('confirm') || nameLower.includes('cancel') ||
-          nameLower.includes('投注') || nameLower.includes('選擇') ||
-          nameLower.includes('?') || nameLower.includes('關閉')) return true;
+      
+      if (type === 'TEXT') return true;
+      
+      // If the node itself has no children, it cannot contain nested HTML text/inputs
+      // and therefore must be rendered/exported as a single image.
+      if (isRootCheck && (!n.children || n.children.length === 0)) {
+        return false;
+      }
+      
+      if (type === 'INPUT' || type === 'BUTTON') return true;
+      
+      if (!isRootCheck) {
+        if (nameLower.includes('btn') || nameLower.includes('button') || 
+            nameLower.includes('close') || nameLower.includes('betall') || 
+            nameLower.includes('reselect') || nameLower.includes('按鈕') ||
+            nameLower.includes('arrow') || nameLower.includes('switch') ||
+            nameLower.includes('question') || nameLower.includes('result') ||
+            nameLower.includes('record') || nameLower.includes('注意事項') ||
+            nameLower.includes('說明') || nameLower.includes('ok') ||
+            nameLower.includes('confirm') || nameLower.includes('cancel') ||
+            nameLower.includes('投注') || nameLower.includes('選擇') ||
+            nameLower.includes('?') || nameLower.includes('關閉')) return true;
+      }
+      
       if (n.children && n.children.length > 0) {
-        return n.children.some(child => hasNestedInteractive(child));
+        return n.children.some(child => hasNestedInteractive(child, false));
       }
       return false;
     }
@@ -796,26 +812,47 @@ app.get('/api/figma/export-images', async (req, res) => {
   }
 });
 
-app.listen(PORT, () => {
-  console.log('\n==================================================');
-  console.log(`  Figma-to-Code server running at http://localhost:${PORT}`);
-  if (process.env.LOCAL_DIR) {
-    console.log(`  📁 本地模式 — 資料夾: ${process.env.LOCAL_DIR}`);
-  } else {
-    console.log(`  🎨 Figma 模式 — 可連接 Figma API`);
-  }
-  console.log(`  Local assets served at http://localhost:${PORT}/ingame-assets/`);
-  console.log('==================================================');
-  console.log(`  🚀 正在自動為您開啟瀏覽器...`);
-  console.log(`  若瀏覽器未自動開啟，請造訪：http://localhost:${PORT}`);
-  console.log('==================================================\n');
+const requestedPort = Number(process.env.PORT) || PORT;
+const maxPort = requestedPort + 10;
 
-  // Automatically open browser
-  try {
-    exec(`start http://localhost:${PORT}`);
-  } catch (err) {
-    console.error('Failed to auto-open browser:', err);
-  }
-});
+function startServer(portToTry) {
+  const server = app.listen(portToTry, () => {
+    console.log('\n==================================================');
+    console.log(`  Figma-to-Code server running at http://localhost:${portToTry}`);
+    if (process.env.LOCAL_DIR) {
+      console.log(`  📁 本地模式 — 資料夾: ${process.env.LOCAL_DIR}`);
+    } else {
+      console.log(`  🎨 Figma 模式 — 可連接 Figma API`);
+    }
+    console.log(`  Local assets served at http://localhost:${portToTry}/ingame-assets/`);
+    console.log('==================================================');
+    console.log(`  🚀 正在自動為您開啟瀏覽器...`);
+    console.log(`  若瀏覽器未自動開啟，請造訪：http://localhost:${portToTry}`);
+    console.log('==================================================\n');
+
+    try {
+      exec(`start http://localhost:${portToTry}`);
+    } catch (err) {
+      console.error('Failed to auto-open browser:', err);
+    }
+  });
+
+  server.on('error', (err) => {
+    if (err.code === 'EADDRINUSE') {
+      if (portToTry < maxPort) {
+        const nextPort = portToTry + 1;
+        console.warn(`[WARN] Port ${portToTry} in use, trying ${nextPort}...`);
+        startServer(nextPort);
+        return;
+      }
+      console.error(`[ERROR] All ports from ${requestedPort} to ${maxPort} are unavailable. Please stop the process using port ${requestedPort} or set PORT to another free port.`);
+      process.exit(1);
+    }
+    console.error('[Server error]', err);
+    process.exit(1);
+  });
+}
+
+startServer(requestedPort);
 
 

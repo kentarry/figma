@@ -1,6 +1,8 @@
 @echo off
 chcp 65001 >nul
 title Figma to Code (Figma Mode)
+setlocal enabledelayedexpansion
+pushd "%~dp0"
 
 :: Check Node.js
 where node >nul 2>&1
@@ -36,5 +38,12 @@ echo ===================================================
 echo.
 
 :: Start server
-node server.js
+node "%~dp0server.js"
+if errorlevel 1 (
+    echo.
+    echo [ERROR] Server exited with code %errorlevel%.
+    pause
+)
+popd
+endlocal
 

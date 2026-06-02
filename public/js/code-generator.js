@@ -73,7 +73,7 @@ export class CodeGenerator {
     if (tag === 'img') {
       const src = node.imageUrl || 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
       const alt = this._escapeAttr(node.name || '');
-      return `${pad}<img class="${className}" data-figma-name="${this._escapeAttr(node.name)}" src="${src}" alt="${alt}" loading="lazy" onerror="this.onerror=null;this.style.background='#333';this.style.objectFit='contain';">\n`;
+      return `${pad}<img class="${className}" data-figma-name="${this._escapeAttr(node.name)}" src="${src}" alt="${alt}" loading="lazy" onerror="this.onerror=null;this.src='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';this.style.background='#333';this.style.objectFit='contain';">\n`;
     }
 
     if (tag === 'input') {
