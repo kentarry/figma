@@ -636,7 +636,7 @@ $(document).ready(function() {
       // 更新持有數量
       var cur = parseInt($('#itemAmountDisplay').text().replace(/,/g, '')) || 0;
       var newAmt = Math.max(0, cur - totalBets);
-      var fmt = newAmt.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+      var fmt = newAmt.toString().replace(/\\B(?=(\\d{3})+(?!\\d))/g, ',');
       $('#itemAmountDisplay').text(fmt);
       $('#betPageItemCount').text(fmt);
       // 提示成功
@@ -700,7 +700,7 @@ $(document).ready(function() {
   setTimeout(function() {
     $('.gamemain-bet .swiper-slide').each(function() {
       var myBetText = $(this).find('.betbox__myBetNum p').text() || '';
-      var match = myBetText.match(/[\d,]+/);
+      var match = myBetText.match(/[\\d,]+/);
       if (match) {
         var num = parseInt(match[0].replace(/,/g, ''));
         if (num > 0) $(this).addClass('has-my-bet');
