@@ -938,7 +938,10 @@ $(document).ready(function() {
       const isInteractive = (() => {
         let node = el;
         for (let i = 0; i < 8 && node && node !== iframeDoc.body; i++) {
-          if (node._directHandler) return true;
+          // _directHandler nav buttons (e.g. the gift/shop box) are no-ops in edit
+          // mode for generic projects — their click handler early-returns — so they
+          // must NOT block dragging. Only WorldCup popups need to stay live here.
+          if (node._directHandler && this.isWorldCup) return true;
           // Check for interactive CSS classes (local mode buttons)
           const cls = typeof node.className === 'string' ? node.className.toLowerCase() : '';
           if (cls.includes('btn_bet') || cls.includes('btn-reduce') || cls.includes('btn-add') ||
