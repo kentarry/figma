@@ -9,7 +9,10 @@ export class NodeParser {
 
   isGraphicOnly(node) {
     if (!node) return false;
-    if (node.type === 'TEXT') return false;
+    // TEXT is considered graphic because Figma's render API renders it perfectly as an image.
+    // Keeping TEXT as non-graphic caused decorative containers (reward tables, speech bubbles)
+    // to NOT be flattened into images, resulting in overlapping HTML elements.
+    if (node.type === 'TEXT') return true;
     if (node.children && node.children.length > 0) {
       return node.children.every(child => this.isGraphicOnly(child));
     }
@@ -17,7 +20,45 @@ export class NodeParser {
     return graphicTypes.includes(node.type);
   }
 
-  parse(figmaNode, depth = 0) {
+  /**
+   * Does this node's subtree contain actual interactive controls (buttons, inputs, links)
+   * that would break if flattened into a single image? TEXT nodes alone do NOT qualify —
+   * they are decorative/informational and should be flattened. Only named controls qualify.
+   * MUST mirror the server-side exporter's hasNestedInteractive so client and server agree.
+   */
+  _hasNestedInteractive(node) {
+    if (!node) return false;
+    const type = node.type || '';
+    const nameLower = (node.name || '').toLowerCase();
+    // Actual interactive element types (NOT TEXT — text is decorative in most Figma designs)
+    if (type === 'INPUT' || type === 'BUTTON') return true;
+    if (nameLower.includes('btn') || nameLower.includes('button') ||
+        nameLower.includes('close') || nameLower.includes('betall') ||
+        nameLower.includes('reselect') || nameLower.includes('按鈕') ||
+        nameLower.includes('arrow') || nameLower.includes('switch') ||
+        nameLower.includes('question') || nameLower.includes('result') ||
+        nameLower.includes('record') || nameLower.includes('注意事項') ||
+        nameLower.includes('說明') || nameLower.includes('ok') ||
+        nameLower.includes('confirm') || nameLower.includes('cancel') ||
+        nameLower.includes('投注') || nameLower.includes('選擇') ||
+        nameLower.includes('?') || nameLower.includes('關閉') ||
+        nameLower.includes('領取') || nameLower.includes('兌換') ||
+        nameLower.includes('tab') || nameLower.includes('nav') ||
+        nameLower.includes('menu') || nameLower.includes('link') ||
+        nameLower.includes('click') || nameLower.includes('tap') ||
+        nameLower.includes('返回') ||
+        nameLower.includes('確認') || nameLower.includes('確定') ||
+        nameLower.includes('取消') || nameLower.includes('送出') ||
+        nameLower.includes('開始') || nameLower.includes('遊戲') ||
+        nameLower.includes('play') || nameLower.includes('start') ||
+        nameLower.includes('go')) return true;
+    if (node.children && node.children.length > 0) {
+      return node.children.some(child => this._hasNestedInteractive(child));
+    }
+    return false;
+  }
+
+  parse(figmaNode, depth = 0, isParentGraphicOnly = false, parentLayoutMode = null) {
     if (!figmaNode) return null;
 
     const node = {
@@ -26,7 +67,7 @@ export class NodeParser {
       type: figmaNode.type,
       className: sanitizeClassName(figmaNode.name),
       htmlTag: this.inferHtmlTag(figmaNode),
-      styles: this.extractStyles(figmaNode, depth),
+      styles: this.extractStyles(figmaNode, depth, parentLayoutMode),
       children: [],
       visible: figmaNode.visible !== false,
       depth,
@@ -47,16 +88,27 @@ export class NodeParser {
     const hasImageFill = Array.isArray(figmaNode.fills) && figmaNode.fills.some(f => f.type === 'IMAGE');
     const hasExportSettings = Array.isArray(figmaNode.exportSettings) && figmaNode.exportSettings.length > 0;
     const isGraphic = this.isGraphicOnly(figmaNode);
+    // A graphic-only node with no interactive descendants is exported by the SERVER
+    // (findExportableNodes) as ONE flat image slice, after which it stops recursing.
+    // We MUST honour the same rule so client and server agree on the image set.
+    const graphicOnly = isGraphic && !this._hasNestedInteractive(figmaNode);
 
-    if (hasImageFill || hasExportSettings || (isGraphic && depth > 0)) {
+    if (hasImageFill || hasExportSettings || (graphicOnly && !isParentGraphicOnly)) {
       this.imageNodes.push(node.id);
       node.hasImage = true;
     }
 
-    if (Array.isArray(figmaNode.children) && figmaNode.visible !== false) {
+    // When this node is itself the flattened image slice, DO NOT descend into its
+    // children: the server never exported them individually, so keeping them would
+    // emit URL-less nodes that paint as blank/transparent boxes over the slice —
+    // which is exactly how images "go missing" after conversion. This mirrors the
+    // server's `if (graphicOnly) return;`.
+    const truncateForImage = graphicOnly && !isParentGraphicOnly;
+
+    if (Array.isArray(figmaNode.children) && figmaNode.visible !== false && !truncateForImage) {
       node.children = figmaNode.children
         .filter(c => c.visible !== false)
-        .map(c => this.parse(c, depth + 1))
+        .map(c => this.parse(c, depth + 1, isParentGraphicOnly || graphicOnly, figmaNode.layoutMode || null))
         .filter(Boolean);
     }
 
@@ -127,7 +179,7 @@ export class NodeParser {
     removeFromTree(root);
   }
 
-  extractStyles(node, depth) {
+  extractStyles(node, depth, parentLayoutMode = null) {
     if (!node) return {};
     const styles = {};
 
@@ -140,7 +192,7 @@ export class NodeParser {
     this._extractFills(node, styles);
     this._extractStrokes(node, styles);
     this._extractEffects(node, styles);
-    this._extractLayout(node, styles);
+    this._extractLayout(node, styles, parentLayoutMode);
     this._extractCornerRadius(node, styles);
     this._extractTextStyles(node, styles);
 
@@ -283,7 +335,7 @@ export class NodeParser {
     if (filters.length) styles.filter = filters.join(' ');
   }
 
-  _extractLayout(node, styles) {
+  _extractLayout(node, styles, parentLayoutMode = null) {
     if (!node) return;
 
     if (node.layoutMode) {
@@ -317,19 +369,48 @@ export class NodeParser {
       }
     }
 
-    // Auto Layout sizing properties for child nodes
-    // (These are set on the child, not the parent)
+    // Auto Layout sizing (set on the CHILD, interpreted against the PARENT's
+    // direction). layoutSizingHorizontal/Vertical are ABSOLUTE axes, but CSS
+    // needs them mapped to MAIN vs CROSS axis:
+    //   • CROSS-axis FILL  → stretch the size (width/height: 100%)
+    //   • MAIN-axis  FILL  → grow to share the parent's free space (flex-grow)
+    // Mapping every FILL blindly to `flex: 1` (which is flex-basis:0) makes a
+    // child ignore its own size and split the parent equally with its siblings —
+    // so deeply nested fixed/hug frames get crushed to a fraction of their
+    // height. Using the parent direction keeps cross-axis FILL as a plain
+    // stretch and leaves fixed/hug heights intact.
+    const parentIsRow = parentLayoutMode === 'HORIZONTAL';
+    const parentIsCol = parentLayoutMode === 'VERTICAL';
+
     if (node.layoutSizingHorizontal === 'FILL') {
-      styles['flex'] = styles['flex'] || '1';
-      styles['width'] = '100%';
+      if (parentIsRow) {
+        // horizontal is the MAIN axis of a row → grow
+        styles['flex-grow'] = '1';
+        styles['flex-basis'] = '0';
+      } else {
+        // horizontal is the CROSS axis of a column (or unknown parent) → stretch
+        styles['width'] = '100%';
+      }
     } else if (node.layoutSizingHorizontal === 'HUG') {
-      styles['width'] = 'auto';
+      // HUG = size to content. Keep the Figma-measured bbox width (already set in
+      // extractStyles) so containers that own a flattened background image render
+      // at their true size; only fall back to `auto` when no bbox width is known.
+      if (!styles['width']) styles['width'] = 'auto';
     }
 
     if (node.layoutSizingVertical === 'FILL') {
-      styles['height'] = '100%';
+      if (parentIsCol) {
+        // vertical is the MAIN axis of a column → grow
+        styles['flex-grow'] = '1';
+        styles['flex-basis'] = '0';
+      } else {
+        // vertical is the CROSS axis of a row (or unknown parent) → stretch
+        styles['height'] = '100%';
+      }
     } else if (node.layoutSizingVertical === 'HUG') {
-      styles['height'] = 'auto';
+      // Keep the Figma-measured bbox height rather than collapsing to content —
+      // deep flex/hug chains otherwise shrink to a fraction of the design height.
+      if (!styles['height']) styles['height'] = 'auto';
     }
 
     // layoutAlign for cross-axis alignment of individual children
@@ -337,7 +418,7 @@ export class NodeParser {
       styles['align-self'] = 'stretch';
     }
 
-    // layoutGrow for main-axis fill
+    // layoutGrow for main-axis fill (set independently of the sizing mode)
     if (node.layoutGrow === 1) {
       styles['flex-grow'] = '1';
     }
@@ -401,6 +482,24 @@ export class NodeParser {
         styles.color = rgba;
         this._trackColor(rgba);
       }
+    }
+
+    // ── Prevent text reflow/overlap (跑版) when a TEXT node is emitted as real HTML ──
+    // This path runs for text inside button-bearing containers (popups, bet boxes) that
+    // are NOT flattened to an image. The design font is rarely available at runtime, so the
+    // fallback font is wider; combined with the Figma bbox locked as a FIXED width and the
+    // default white-space:normal, the text wraps onto extra lines and overflows its box,
+    // colliding with neighbouring elements. Restore the design's wrapping intent via
+    // textAutoResize, and let the box grow (height:auto) instead of clipping:
+    //   • WIDTH_AND_HEIGHT (auto width, single line) → never auto-wrap, size to content.
+    //   • HEIGHT / NONE / TRUNCATE (wraps by design) → keep width, allow growth, honour \n.
+    if (s.textAutoResize === 'WIDTH_AND_HEIGHT') {
+      styles['white-space'] = 'pre';      // honour explicit \n, never auto-wrap
+      styles['width'] = 'auto';           // bbox.x is the text's true left edge, so grow right
+      styles['height'] = 'auto';
+    } else {
+      styles['white-space'] = 'pre-wrap'; // wrap within the fixed width, honour explicit \n
+      styles['height'] = 'auto';          // grow vertically rather than clip/overlap
     }
   }
 

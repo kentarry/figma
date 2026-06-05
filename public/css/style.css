@@ -1036,6 +1036,67 @@ body {
   gap: var(--space-sm);
 }
 
+/* Preselect Hint Banner */
+.preselect-hint {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: 8px var(--space-md);
+  background: rgba(251, 191, 36, 0.08);
+  border-top: 1px solid rgba(251, 191, 36, 0.2);
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+  animation: slideDown 0.3s ease;
+}
+
+.preselect-hint.hidden {
+  display: none;
+}
+
+.preselect-hint strong {
+  color: #fbbf24;
+  font-weight: 600;
+}
+
+.preselect-dismiss {
+  margin-left: auto;
+  width: 24px;
+  height: 24px;
+  color: var(--text-tertiary);
+}
+
+.preselect-dismiss:hover {
+  color: var(--text-primary);
+}
+
+@keyframes slideDown {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Preselected node highlight animation */
+.tree-row.preselected-highlight {
+  background: rgba(88, 166, 255, 0.15) !important;
+  box-shadow: inset 3px 0 0 var(--accent-primary);
+  animation: highlightPulse 1.5s ease 2;
+}
+
+@keyframes highlightPulse {
+  0%, 100% {
+    background: rgba(88, 166, 255, 0.15);
+  }
+  50% {
+    background: rgba(88, 166, 255, 0.25);
+  }
+}
+
 /* ═══════════════════════════════════════ */
 /* VIEW 3: VISUAL EDITOR                   */
 /* ═══════════════════════════════════════ */

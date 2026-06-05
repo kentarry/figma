@@ -55,30 +55,15 @@ export class VisualEditor {
     this.currentHtml = html;
     this.currentCss = css;
 
+    // Reset screen-switch state for the fresh document (no mask on first paint).
+    this._screenInitialized = false;
+    this._lastShownScreen = null;
+    this._hideSwitchMask();
+
     const isFigmaMode = !html.includes('ingame__container');
     this.isFigmaMode = isFigmaMode;
-
-    let isWorldCup = true;
-    if (isFigmaMode) {
-      isWorldCup = false;
-      const fileKey = window.app?.state?.fileKey;
-      if (fileKey === 'tEJWXLBb2i2rNZ56HKJ26w') {
-        isWorldCup = true;
-      } else {
-        const parsedTree = window.app?.state?.parsedTree;
-        const checkNode = (node) => {
-          if (!node) return false;
-          const name = (node.name || '').toLowerCase();
-          if (name.includes('投注') || name.includes('世足') || name.includes('足球') || name.includes('預測')) return true;
-          if (node.children) return node.children.some(checkNode);
-          return false;
-        };
-        if (parsedTree && checkNode(parsedTree)) {
-          isWorldCup = true;
-        }
-      }
-    }
-    this.isWorldCup = isWorldCup;
+    this.isWorldCup = false;
+    const isWorldCup = this.isWorldCup;
 
     let rulesTitle = '活動規則說明';
     let rulesContentHTML = '';
@@ -264,6 +249,10 @@ html, body {
 ` : ''}
 
 /* ── Editor overlay styles ── */
+/* In edit mode, screens must NOT clip — otherwise dragging/resizing an object past
+   the frame edge would hide it, feeling like a restriction. This rule lives only in
+   the editor overlay stylesheet (never exported), so the export still clips popups. */
+body.editor-edit-mode [data-screen] { overflow: visible !important; }
 [data-editor-hover] {
   outline: 2px solid rgba(88, 166, 255, 0.6) !important;
   outline-offset: 1px;
@@ -721,12 +710,21 @@ $(document).ready(function() {
         this._showCurrencyNumbers();
         this._initNonWorldCupFeatures();
       }
-      if (this.currentScreen) {
+      // Default to __all__ on first load so all elements (buttons, background, panels) are visible
+      if (!this.currentScreen || this.currentScreen === 'main') {
+        this.setScreen('__all__');
+        this.currentScreen = '__all__';
+      } else {
         this.setScreen(this.currentScreen);
       }
       if (this.onLoad) {
         this.onLoad();
       }
+      // Warm the cache for all frames' images in the background so subsequent
+      // page switches don't flash black while images are still downloading.
+      requestAnimationFrame(() => this._preloadAllImages());
+      // From now on, treat setScreen() calls as user switches (show loading mask).
+      this._screenInitialized = true;
     };
     this.iframe.srcdoc = doc;
   }
@@ -739,6 +737,68 @@ $(document).ready(function() {
     iframeDoc.body.querySelectorAll('*').forEach(el => {
       el.setAttribute('data-eid', `e${id++}`);
     });
+  }
+
+  /**
+   * Collect every image URL used across all frames (img src + inline/computed
+   * background-image) and preload them in the background with limited concurrency.
+   * This warms the server disk cache + browser HTTP cache so that switching to a
+   * frame whose images haven't rendered yet is instant instead of flashing black.
+   */
+  _preloadAllImages() {
+    const iframeDoc = this._getDoc();
+    if (!iframeDoc) return;
+    const win = iframeDoc.defaultView;
+
+    const urls = new Set();
+    const isPreloadable = (u) =>
+      u && (u.includes('/api/figma/image-proxy') || u.startsWith('/ingame-assets/') || u.includes('figma'));
+
+    // <img> sources
+    iframeDoc.querySelectorAll('img[src]').forEach(img => {
+      const src = img.getAttribute('src');
+      if (isPreloadable(src)) urls.add(src.replace(/[?&]_retry=\d+/, ''));
+    });
+
+    // background-image (inline first; fall back to computed for elements with styles)
+    iframeDoc.querySelectorAll('[style*="background-image"], [data-figma-name]').forEach(el => {
+      let bg = el.style && el.style.backgroundImage;
+      if (!bg || bg === 'none') {
+        try { bg = win.getComputedStyle(el).backgroundImage; } catch { bg = ''; }
+      }
+      if (bg && bg !== 'none') {
+        const m = bg.match(/url\(['"]?([^'")]+)['"]?\)/i);
+        if (m && isPreloadable(m[1])) urls.add(m[1].replace(/[?&]_retry=\d+/, ''));
+      }
+    });
+
+    const list = [...urls];
+    if (list.length === 0) return;
+    console.log(`[VisualEditor] Preloading ${list.length} images in background...`);
+
+    // Throttled queue: at most CONCURRENCY in flight, each retried up to 2x.
+    const CONCURRENCY = 4;
+    let idx = 0;
+    const loadOne = (url, attempt = 0) => new Promise(resolve => {
+      const im = new Image();
+      im.onload = () => resolve();
+      im.onerror = () => {
+        if (attempt < 2) {
+          setTimeout(() => loadOne(url, attempt + 1).then(resolve), 500 * (attempt + 1));
+        } else {
+          resolve(); // give up silently; the on-render retry handler is the final safety net
+        }
+      };
+      const sep = url.includes('?') ? '&' : '?';
+      im.src = attempt === 0 ? url : `${url}${sep}_retry=${attempt}`;
+    });
+    const worker = async () => {
+      while (idx < list.length) {
+        const url = list[idx++];
+        await loadOne(url);
+      }
+    };
+    for (let i = 0; i < Math.min(CONCURRENCY, list.length); i++) worker();
   }
 
   /** Hide image placeholder elements that show 'Image' text without real content */
@@ -754,12 +814,29 @@ $(document).ready(function() {
       }
     });
 
-    // 1b) Add onerror handlers to all images to hide broken ones
+    // 1b) Add onerror handlers to all images.
+    // For proxy/asset images, RETRY (up to 3x with backoff) instead of hiding —
+    // a transient proxy timeout/429 during a page-switch burst must not permanently
+    // blank the image. Only genuinely-empty/placeholder images are hidden.
     iframeDoc.querySelectorAll('img').forEach(img => {
       if (img._errorHandlerAdded) return;
       img._errorHandlerAdded = true;
       img.addEventListener('error', function() {
-        this.style.display = 'none';
+        const src = (this.getAttribute('src') || '').trim();
+        const isProxyOrAsset = src.includes('/api/figma/image-proxy') || src.startsWith('/ingame-assets/') || src.includes('figma');
+        if (!src || !isProxyOrAsset) {
+          this.style.display = 'none';
+          return;
+        }
+        const retries = this._imgRetries || 0;
+        if (retries >= 3) return; // give up but leave element in place (don't blank)
+        this._imgRetries = retries + 1;
+        // Strip any previous cache-buster, then add a fresh one to force re-fetch.
+        const baseSrc = src.replace(/[?&]_retry=\d+/, '');
+        const sep = baseSrc.includes('?') ? '&' : '?';
+        setTimeout(() => {
+          this.src = `${baseSrc}${sep}_retry=${this._imgRetries}`;
+        }, 600 * this._imgRetries);
       });
     });
 
@@ -806,6 +883,31 @@ $(document).ready(function() {
     });
 
     console.log('[VisualEditor] Hid image placeholder elements');
+
+    // 4) Retry failed background-image loads
+    // Some background images may fail on first load due to proxy timeouts or expired URLs.
+    // We detect elements with proxy URLs in their background-image and verify they actually loaded.
+    const win = iframeDoc.defaultView;
+    iframeDoc.querySelectorAll('[style*="background-image"]').forEach(el => {
+      const bg = el.style.backgroundImage || '';
+      const match = bg.match(/url\(['"]?([^'")\s]+)['"]?\)/i);
+      if (!match) return;
+      const url = match[1];
+      if (!url.includes('/api/figma/image-proxy') && !url.includes('figma')) return;
+      // Verify the image loads
+      const testImg = new Image();
+      testImg.onerror = () => {
+        const retries = el._bgRetries || 0;
+        if (retries >= 3) return;
+        el._bgRetries = retries + 1;
+        const baseUrl = url.replace(/[?&]_retry=\d+/, '');
+        const sep = baseUrl.includes('?') ? '&' : '?';
+        setTimeout(() => {
+          el.style.backgroundImage = `url('${baseUrl}${sep}_retry=${el._bgRetries}')`;
+        }, 800 * el._bgRetries);
+      };
+      testImg.src = url;
+    });
   }
 
   /** Dynamically resolve screen names in the Figma hierarchy (delegates to ScreenManager) */
@@ -840,6 +942,25 @@ $(document).ready(function() {
   /** Attach direct click handlers to interactive elements (delegates to ScreenManager) */
   _attachDirectHandlers(doc) {
     const self = this;
+
+    // ── Generic 公版 projects: route EVERY button through the synonym mapping that
+    // opens the matching popup SCREEN (交付→交付彈窗, 說明→說明彈窗, close→主畫面).
+    // We pass only onGenericBtn so question/record/close buttons are NOT hijacked by
+    // the WorldCup-specific popup injectors — they all resolve to real design screens.
+    if (!this.isWorldCup) {
+      this._screenManager.attachDirectHandlers(doc, {
+        onGenericBtn: (el, fname) => {
+          if (self.editMode) return; // in edit mode, let the user select/edit the button
+          const target = self._navByButtonName(fname);
+          if (!target) return;
+          const select = window.parent.document.getElementById('select-editor-screen');
+          if (select) select.value = target;
+          self.setScreen(target);
+        }
+      });
+      return;
+    }
+
     this._screenManager.attachDirectHandlers(doc, {
       onQuestion: (d) => self._showQuestionPopup(d),
       onRecord: (d) => self._showRecordPopup(d),
@@ -872,6 +993,54 @@ $(document).ready(function() {
         const select = window.parent.document.getElementById('select-editor-screen');
         if (select) select.value = targetScreen;
         self.setScreen(targetScreen);
+      },
+      onGenericBtn: (el, fname, d) => {
+        // Map a clicked nav button to its target page frame, then switch screens.
+        const select = window.parent.document.getElementById('select-editor-screen');
+        if (!select) return;
+        const options = Array.from(select.options);
+
+        // Normalize the button name: strip a trailing .png and lowercase
+        const raw = (fname || '').trim();
+        const base = raw.replace(/\.(png|jpg|jpeg|svg|webp)$/i, '');
+        const lower = base.toLowerCase();
+
+        // Find a screen <option> whose value/label contains `kw` but none of `exclude`
+        const findScreen = (kw, exclude = []) => options.find(o => {
+          const v = (o.value + ' ' + o.textContent).toLowerCase();
+          if (!v.includes(kw)) return false;
+          return !exclude.some(x => v.includes(x));
+        });
+
+        const goTo = (opt) => {
+          if (opt && opt.value !== select.value) {
+            select.value = opt.value;
+            self.setScreen(opt.value);
+          }
+        };
+
+        // ── Bottom navigation tabs (consistent layer names across pages) ──
+        //   btn1 = 黃金大獎 → ingame page,  btn2 = 材料合成,  btn3 = 獎勵兌換
+        // Match the exact nav-button names only, so per-row action buttons
+        // (btn_exchange, btn_question, btn_close, btn_return) are not treated as tabs.
+        if (lower === 'btn1') { goTo(findScreen('ingame', ['bg']) || findScreen('黃金') || findScreen('主畫面')); return; }
+        if (lower === 'btn2') { goTo(findScreen('合成')); return; }
+        if (lower === 'btn3') { goTo(findScreen('兌換')); return; }
+
+        // ── Close / return → back to the main in-game page ──
+        if (lower.includes('close') || lower.includes('return') || lower.includes('返回') || lower.includes('取消')) {
+          goTo(findScreen('ingame', ['bg']) || findScreen('主畫面') || options.find(o => o.value === '__all__'));
+          return;
+        }
+
+        // ── Fallback: match by Chinese label embedded in the layer name ──
+        if (lower.includes('材料') || lower.includes('合成') || lower.includes('craft')) { goTo(findScreen('合成')); return; }
+        if (raw.includes('兌換') || lower.includes('exchange')) {
+          // Only navigate for an actual exchange *tab*, not the per-row redeem button
+          if (!lower.includes('btn_exchange')) goTo(findScreen('兌換'));
+          return;
+        }
+        if (raw.includes('黃金') || lower.includes('grand')) { goTo(findScreen('ingame', ['bg'])); return; }
       }
     });
   }
@@ -1007,6 +1176,21 @@ $(document).ready(function() {
         return;
       }
 
+      // ── Generic 公版 button → popup navigation (browse mode) ──
+      // Works for ANY ingame: a btn_<key> opens the screen whose name matches
+      // <key> (with synonyms: 交付/swap→change …); close/取消 returns to the main
+      // screen. Reuses setScreen so it relies on the editor's robust screen focus.
+      // Skipped for WorldCup, which has its own bespoke popup handlers below.
+      if (!this.isWorldCup) {
+        const navTarget = this._resolvePopupNav(e, iframeDoc);
+        if (navTarget) {
+          e.preventDefault();
+          e.stopPropagation();
+          this.setScreen(navTarget);
+          return;
+        }
+      }
+
       // Close stage dropdown if clicking elsewhere
       const stageMenu = iframeDoc.getElementById('mock-stage-dropdown');
       if (stageMenu && !e.target.closest('#mock-stage-dropdown') && !e.target.closest('[data-figma-name*="switch"]') && !e.target.closest('[data-figma-name*="top_l"]') && !e.target.closest('[data-figma-name*="賽季"]')) {
@@ -1046,6 +1230,7 @@ $(document).ready(function() {
         buy: ['btn_buy', 'btn__buy', 'buy', '快速儲值', '儲值', '購買', 'btn_buypng'],
         rollOne: ['btn_sel1', 'btn__sel1', '骰1次', '擲骰子', '骰一次', 'btn_sel1png'],
         rollAll: ['btn_sel2', 'btn__sel2', '骰全部', '骰全部次', 'btn_sel2png'],
+        navTab: ['btn1', 'btn2', 'btn3'],
       };
 
       // Find the deepest interactive element among all elements at the click point
@@ -1084,7 +1269,7 @@ $(document).ready(function() {
       }
 
       // Handle deep-detected interactive element clicks
-      if (deepInteractive && deepInteractiveType) {
+      if (this.isWorldCup && deepInteractive && deepInteractiveType) {
         if (deepInteractiveType === 'question') {
           e.preventDefault();
           e.stopPropagation();
@@ -1141,6 +1326,27 @@ $(document).ready(function() {
           this._handleRoll(10);
           return;
         }
+      }
+
+      // ── navTab: bottom navigation buttons (btn1 / btn2 / btn3) ──
+      if (this.isFigmaMode && deepInteractive && deepInteractiveType === 'navTab' && deepInteractive.tagName === 'BUTTON') {
+        e.preventDefault();
+        e.stopPropagation();
+        const fname = deepInteractive.getAttribute('data-figma-name') || '';
+        const screenNodes = window.app?.state?.screenNodes || {};
+        const screenKeys = Object.keys(screenNodes);
+        const tabIndex = fname === 'btn1' ? 0 : fname === 'btn2' ? 1 : 2;
+        const target = screenKeys[tabIndex];
+        if (target) {
+          this.setScreen(target);
+          const select = document.getElementById('select-editor-screen');
+          if (select) select.value = target;
+        } else {
+          if (window.app?.toast) {
+            window.app.toast(`「${fname}」連結到其他遊戲畫面，請在「選擇節點」頁面選取對應 Figma Frame 並重新切版`, 'info', 5000);
+          }
+        }
+        return;
       }
 
       // 1. Check backdrop close and standard HTML close button clicks
@@ -2265,12 +2471,56 @@ $(document).ready(function() {
   }
 
   setZoom(level) {
+    // Guard against invalid zoom values. fitToScreen() can legitimately
+    // produce small values (large designs scale down well below the 25%
+    // manual floor), but a non-finite, zero or NEGATIVE zoom must never reach
+    // the transform — scale(-0.02) mirrors and shrinks the preview to a speck
+    // (the "破圖" symptom). Clamp to a sane positive range.
+    if (!Number.isFinite(level)) level = 100;
+    level = Math.max(1, Math.min(level, 400));
     this.zoom = level;
     const container = document.getElementById('preview-frame-container');
-    if (container) { container.style.transform = `scale(${level / 100})`; container.style.transformOrigin = 'top center'; }
+    const wrapper = document.getElementById('preview-frame-wrapper');
+    if (container) {
+      const z = level / 100;
+      // Prefer CSS `zoom`: it changes the used size so the iframe RE-RASTERISES at
+      // the target scale (crisp at any fit ratio). `transform: scale` only composites
+      // the already-rendered surface → blurry. Fall back to transform where `zoom`
+      // is unsupported. Coordinate consistency (getBoundingClientRect / clientX /
+      // elementFromPoint inside the iframe) is preserved under both, so drag/resize
+      // and click hit-testing stay accurate.
+      if ('zoom' in container.style) {
+        container.style.transform = '';
+        container.style.zoom = z;
+      } else {
+        container.style.zoom = '';
+        container.style.transform = `scale(${z})`;
+        container.style.transformOrigin = 'top center';
+      }
+
+      if (wrapper) {
+        const containerW = parseInt(container.style.width) || container.offsetWidth;
+        const containerH = parseInt(container.style.height) || container.offsetHeight;
+        const scaledW = containerW * (level / 100);
+        const scaledH = containerH * (level / 100);
+
+        const wrapperRect = wrapper.getBoundingClientRect();
+        if (wrapperRect.width > 0 && wrapperRect.height > 0 && 
+            scaledW <= wrapperRect.width + 2 && scaledH <= wrapperRect.height + 2) {
+          wrapper.style.overflow = 'hidden';
+        } else {
+          wrapper.style.overflow = 'auto';
+        }
+      }
+    }
+    const zoomLabel = document.getElementById('zoom-level');
+    if (zoomLabel) {
+      zoomLabel.textContent = `${level}%`;
+    }
   }
 
-  fitToScreen() {
+
+  fitToScreen(_retry = 0) {
     const wrapper = document.getElementById('preview-frame-wrapper');
     const container = document.getElementById('preview-frame-container');
     if (!wrapper || !container) return;
@@ -2285,11 +2535,23 @@ $(document).ready(function() {
     const availableW = wrapperRect.width - padding * 2;
     const availableH = wrapperRect.height - padding * 2;
 
+    // The wrapper hasn't been laid out yet (width/height 0 or smaller than the
+    // padding). Computing a scale here yields a negative/garbage zoom that
+    // breaks the preview. Retry instead of applying it. A heavy converted page
+    // (hundreds of images) can keep the wrapper at 0 well past a few frames, so
+    // retry on a short timer over a generous window (~2s) — otherwise the auto
+    // fit silently gives up and the preview is left at 100%, showing only the
+    // top of a tall design (looks "cut off").
+    if (availableW <= 0 || availableH <= 0) {
+      if (_retry < 40) setTimeout(() => this.fitToScreen(_retry + 1), 50);
+      return;
+    }
+
     const scaleX = availableW / containerW;
     const scaleY = availableH / containerH;
     const fitScale = Math.min(scaleX, scaleY, 1); // Don't scale up beyond 100%
 
-    const zoomPercent = Math.round(fitScale * 100);
+    const zoomPercent = Math.max(1, Math.round(fitScale * 100));
     this.setZoom(zoomPercent);
     return zoomPercent;
   }
@@ -2334,17 +2596,156 @@ $(document).ready(function() {
     return this.iframe.srcdoc || '';
   }
 
+  /** Show a brief "loading" mask over the preview while a screen's images settle. */
+  _showSwitchMask() {
+    const wrapper = document.getElementById('preview-frame-wrapper');
+    if (!wrapper) return;
+    let mask = document.getElementById('preview-switch-mask');
+    if (!mask) {
+      mask = document.createElement('div');
+      mask.id = 'preview-switch-mask';
+      mask.style.cssText = 'position:absolute;inset:0;z-index:50;display:flex;align-items:center;justify-content:center;' +
+        'background:rgba(20,20,24,0.55);backdrop-filter:blur(1px);transition:opacity 0.2s;pointer-events:none;';
+      mask.innerHTML = '<div style="width:34px;height:34px;border:3px solid rgba(255,255,255,0.25);' +
+        'border-top-color:#fff;border-radius:50%;animation:previewSpin 0.8s linear infinite;"></div>';
+      if (!document.getElementById('preview-switch-mask-style')) {
+        const st = document.createElement('style');
+        st.id = 'preview-switch-mask-style';
+        st.textContent = '@keyframes previewSpin{to{transform:rotate(360deg)}}';
+        document.head.appendChild(st);
+      }
+      if (getComputedStyle(wrapper).position === 'static') wrapper.style.position = 'relative';
+      wrapper.appendChild(mask);
+    }
+    mask.style.display = 'flex';
+    mask.style.opacity = '1';
+  }
+
+  _hideSwitchMask() {
+    const mask = document.getElementById('preview-switch-mask');
+    if (!mask) return;
+    mask.style.opacity = '0';
+    setTimeout(() => { mask.style.display = 'none'; }, 200);
+  }
+
+  /** Wait until the focused screen's images are loaded (or a timeout), then hide the mask. */
+  _hideMaskWhenReady(screenType) {
+    const doc = this._getDoc();
+    if (!doc) { this._hideSwitchMask(); return; }
+    const root = doc.body.querySelector('[data-figma-name]');
+    const screenEl = root && Array.from(root.querySelectorAll(':scope > [data-figma-name]'))
+      .find(el => el.getAttribute('data-figma-name') === screenType);
+    const scope = screenEl || doc.body;
+
+    // Gather image URLs to wait on (img src + background-image) within the focused screen.
+    const win = doc.defaultView;
+    const urls = new Set();
+    const isImg = (u) => u && (u.includes('/api/figma/image-proxy') || u.startsWith('/ingame-assets/') || u.includes('figma'));
+    scope.querySelectorAll('img[src]').forEach(img => { if (isImg(img.getAttribute('src'))) urls.add(img.src); });
+    scope.querySelectorAll('[data-figma-name]').forEach(el => {
+      let bg = el.style && el.style.backgroundImage;
+      if (!bg || bg === 'none') { try { bg = win.getComputedStyle(el).backgroundImage; } catch { bg = ''; } }
+      const m = bg && bg.match(/url\(['"]?([^'")]+)['"]?\)/i);
+      if (m && isImg(m[1])) urls.add(m[1]);
+    });
+
+    const list = [...urls];
+    if (list.length === 0) { this._hideSwitchMask(); return; }
+
+    let remaining = list.length;
+    let done = false;
+    const finish = () => { if (done) return; done = true; this._hideSwitchMask(); };
+    const timeout = setTimeout(finish, 1500); // hard cap so the mask never gets stuck
+    list.forEach(u => {
+      const im = new Image();
+      const tick = () => { if (--remaining <= 0) { clearTimeout(timeout); finish(); } };
+      im.onload = tick;
+      im.onerror = tick;
+      im.src = u;
+      if (im.complete) tick();
+    });
+  }
+
+  /**
+   * Generic button → popup-screen resolver for browse mode (公版-wide, no config).
+   * Given a click event, finds the button under the pointer, derives its key
+   * (btn_swap → "swap"), and returns the name of the screen it should open
+   * (matched by key, then by a synonym dictionary). Close/cancel buttons return
+   * the main screen name. Returns null when nothing maps, so normal handling
+   * continues. The caller passes the result to setScreen().
+   */
+  _resolvePopupNav(e, doc) {
+    doc = doc || this._getDoc();
+    if (!doc) return null;
+    const pts = doc.elementsFromPoint ? doc.elementsFromPoint(e.clientX, e.clientY) : [e.target];
+    let raw = null;
+    for (const el of pts) {
+      if (!el || el === doc.body || el === doc.documentElement) continue;
+      const nm = (el.getAttribute && el.getAttribute('data-figma-name') || '').toLowerCase();
+      const cn = typeof el.className === 'string' ? el.className.toLowerCase() : '';
+      if (el.tagName === 'BUTTON' || el.tagName === 'A' ||
+          /(^|[_-])btn([_-]|$)|button/.test(nm) || /btn[_-]/.test(cn) ||
+          /close|cancel|取消|關閉/.test(nm)) { raw = nm || cn; break; }
+    }
+    return this._navByButtonName(raw);
+  }
+
+  /**
+   * Core 公版 mapping: given a button's name (e.g. "btn_swap"), return the screen
+   * to navigate to — the popup whose key matches (with synonyms), or the main
+   * screen for close/cancel. Returns null when nothing maps. Shared by the
+   * browse-mode click handler and the per-button direct handlers.
+   */
+  _navByButtonName(raw) {
+    raw = (raw || '').toLowerCase();
+    if (!raw) return null;
+    const names = Object.keys((this.screenGeometry && this.screenGeometry.byName) || {});
+    if (!names.length) return null;
+    const isPop = n => /popup|modal|dialog|彈窗/.test(n.toLowerCase());
+    const popups = names.filter(isPop);
+    const mains = names.filter(n => !isPop(n));
+
+    if (/close|cancel|取消|關閉|返回|\bback\b/.test(raw)) {
+      return mains[0] || null;
+    }
+
+    const keyOf = s => {
+      s = (s || '').toLowerCase().trim();
+      while (/^(img[_-]?)?(btn|button)[_-]/.test(s)) s = s.replace(/^(img[_-]?)?(btn|button)[_-]/, '');
+      s = s.replace(/^popup[_]*(main[_]*)?/, '').replace(/^popup[_-]*/, '').trim();
+      return s;
+    };
+    const GROUPS = [
+      ['deliver', 'swap', 'change', 'exchange', 'pay', '交付', '兌換'],
+      ['record', 'history', 'log', 'result', '紀錄', '記錄', '獲獎', '結果'],
+      ['description', 'desc', 'tip', 'question', 'help', 'info', 'rule', '說明', '注意', '規則', '問號'],
+      ['prize', 'reward', 'get', 'win', '獎', '領取', '大獎', '中獎'],
+      ['choose', 'select', '選擇'],
+    ];
+    const conceptOf = k => { k = (k || '').toLowerCase(); for (const g of GROUPS) for (const t of g) if (k.indexOf(t) >= 0) return g[0]; return null; };
+
+    const key = keyOf(raw);
+    if (!key) return null;
+    let target = popups.find(p => { const pk = keyOf(p); return pk && (pk.indexOf(key) >= 0 || key.indexOf(pk) >= 0); });
+    if (!target) { const c = conceptOf(key); if (c) target = popups.find(p => conceptOf(keyOf(p)) === c); }
+    return target || null;
+  }
+
   setScreen(screenType) {
     if (screenType === 'main') {
       screenType = this.resolvedScreenNames.main || '主畫面 1';
     }
+    // Show a loading mask for real user-initiated switches (not the first paint).
+    const isSwitch = this._screenInitialized && screenType !== '__all__' && screenType !== this._lastShownScreen;
+    if (isSwitch) this._showSwitchMask();
+    this._lastShownScreen = screenType;
     this.currentScreen = screenType;
     this._screenManager.currentScreen = screenType;
     const doc = this._getDoc();
-    if (!doc) return;
+    if (!doc) { this._hideSwitchMask(); return; }
 
     const win = this.iframe.contentWindow;
-    if (!win) return;
+    if (!win) { this._hideSwitchMask(); return; }
 
     // ── Part 1: Game-specific screen switching (World Cup plugin, jQuery path) ──
     if (this.isWorldCup) {
@@ -2427,7 +2828,10 @@ $(document).ready(function() {
       currentDevice: this.currentDevice,
       zoom: this.zoom,
       setZoom: (z) => this.setZoom(z),
-      fitToScreen: () => this.fitToScreen()
+      fitToScreen: () => this.fitToScreen(),
+      // Exact Figma geometry (source of truth for size/offset; the DOM lies for
+      // width:100% frames).
+      screenGeometry: this.screenGeometry
     });
 
     // After screen change, re-apply overlay fixes and inject interactive buttons
@@ -2435,6 +2839,11 @@ $(document).ready(function() {
       const doc = this._getDoc();
       if (doc) this._fixFigmaOverlays(doc);
     });
+
+    // Hide the loading mask once the focused screen's images have settled.
+    if (isSwitch) {
+      requestAnimationFrame(() => this._hideMaskWhenReady(screenType));
+    }
   }
 
   // ── Betting screen helper methods ──
@@ -2547,6 +2956,11 @@ $(document).ready(function() {
     this.editMode = enabled;
     const iframeDoc = this._getDoc();
     if (!iframeDoc) return;
+
+    // Toggle the edit-mode body class so screens stop clipping while editing
+    // (lets objects be dragged/resized freely past the frame edge). Export is
+    // unaffected — the rule is editor-only and never serialised.
+    if (iframeDoc.body) iframeDoc.body.classList.toggle('editor-edit-mode', !!enabled);
 
     if (enabled) {
       // In edit mode: enable pointer-events on ALL elements so they can be selected/dragged

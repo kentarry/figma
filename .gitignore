@@ -2,4 +2,7 @@ node_modules/
 .cache/
 screenshots/
 .gemini/
+.claude/
 *.rar
+*.7z
+備存/

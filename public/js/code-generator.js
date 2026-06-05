@@ -1,6 +1,11 @@
 import { sanitizeClassName } from './utils.js';
 
 export class CodeGenerator {
+  // Interactive elements that may not be nested inside one another per the HTML
+  // spec. Used by generateHtml to downgrade an inner interactive tag to a plain
+  // container so the browser doesn't hoist it out of its wrapper.
+  static INTERACTIVE_TAGS = new Set(['button', 'a', 'input', 'select', 'textarea']);
+
   constructor() {
     this.classCounter = new Map();
     this.cssRules = [];
@@ -60,15 +65,43 @@ export class CodeGenerator {
     return { html, css };
   }
 
-  generateHtml(node, indent = 0) {
+  generateHtml(node, indent = 0, interactiveAncestor = false) {
     if (!node || !node.visible) return '';
 
-    const tag = node.htmlTag || 'div';
+    const rawTag = node.htmlTag || 'div';
+    // HTML forbids nesting interactive elements (e.g. <button> inside <button>,
+    // <a> inside <a>). When the parser meets one it auto-closes the outer element
+    // and HOISTS the inner one out as a sibling — which is exactly how the inner
+    // `img_btn_*` graphics escaped their `btn_*` wrappers, piled up at the root's
+    // top-left, and (since their FILL width:100% then resolved against the full
+    // canvas instead of the small button) stretched to the whole page width.
+    // Downgrade a nested interactive tag to a non-interactive equivalent so the
+    // DOM the browser builds matches the tree we designed.
+    const INTERACTIVE = CodeGenerator.INTERACTIVE_TAGS;
+    let tag = rawTag;
+    if (interactiveAncestor && INTERACTIVE.has(tag)) {
+      tag = tag === 'a' ? 'span' : 'div';
+    }
+    const tagIsInteractive = INTERACTIVE.has(tag);
+    const childInteractiveAncestor = interactiveAncestor || tagIsInteractive;
+
     const className = this._uniqueClassName(node.className || sanitizeClassName(node.name));
     const pad = '  '.repeat(indent);
     node._resolvedClass = className;
 
-    this._generateCssRule(className, node.styles);
+    // For button tags: ensure cursor, reset browser defaults, keep background-image visible
+    let ruleStyles = node.styles;
+    if (tag === 'button') {
+      ruleStyles = {
+        cursor: 'pointer',
+        border: 'none',
+        padding: '0',
+        'background-color': 'transparent',
+        display: 'block',
+        ...node.styles,
+      };
+    }
+    this._generateCssRule(className, ruleStyles);
 
     if (tag === 'img') {
       const src = node.imageUrl || 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
@@ -89,9 +122,12 @@ export class CodeGenerator {
       return `${pad}<${tag} class="${className}" data-figma-name="${this._escapeAttr(node.name)}">${content}</${tag}>\n`;
     }
 
-    let html = `${pad}<${tag} class="${className}" data-figma-name="${this._escapeAttr(node.name)}">\n`;
+    // Tag top-level screens so the interactive runtime can find them reliably
+    // (instead of guessing from the DOM tree shape).
+    const screenAttr = node._isScreen ? ' data-screen' : '';
+    let html = `${pad}<${tag} class="${className}" data-figma-name="${this._escapeAttr(node.name)}"${screenAttr}>\n`;
     for (const child of node.children) {
-      html += this.generateHtml(child, indent + 1);
+      html += this.generateHtml(child, indent + 1, childInteractiveAncestor);
     }
     html += `${pad}</${tag}>\n`;
 
@@ -144,6 +180,7 @@ export class CodeGenerator {
 
     if (this.options.includeReset) {
       css += `/* Reset */\n* {\n  margin: 0;\n  padding: 0;\n  box-sizing: border-box;\n}\n\n`;
+      css += `/* Button interaction */\nbutton { cursor: pointer; }\nbutton:hover { filter: brightness(1.15); }\nbutton:active { transform: scale(0.94); filter: brightness(0.9); }\n\n`;
     }
 
     for (const rule of this.cssRules) {

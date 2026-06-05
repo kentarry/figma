@@ -112,10 +112,10 @@
               </div>
               <div id="url-node-hint" class="url-hint hidden">
                 <i data-lucide="zap" style="width:14px;height:14px;color:#58a6ff;"></i>
-                <span>偵測到 node-id：<strong id="detected-node-id"></strong>，將使用<em>一鍵切版</em>模式</span>
+                <span>偵測到 node-id：<strong id="detected-node-id"></strong>，連接後將<em>自動選取</em>該節點</span>
               </div>
               <p class="hint-text" style="margin-top:4px; display: flex; justify-content: space-between; align-items: center;">
-                <span>💡 貼入含 <code style="background:rgba(88,166,255,0.15);padding:1px 4px;border-radius:3px;">node-id</code> 的連結可一鍵切版</span>
+                <span>💡 貼入含 <code style="background:rgba(88,166,255,0.15);padding:1px 4px;border-radius:3px;">node-id</code> 的連結可自動選取節點</span>
                 <button class="btn btn-secondary btn-sm" id="btn-clear-disk-cache" style="color: #ff6b6b; border-color: rgba(255,107,107,0.3); padding: 2px 6px; font-size: 11px;" title="清除伺服器快取的 JSON 檔案與過期圖片">
                   <i data-lucide="trash-2" style="width:12px;height:12px;margin-right:4px;"></i>
                   清除快取
@@ -242,6 +242,15 @@
         </aside>
       </div>
 
+      <!-- Preselect Hint Banner -->
+      <div id="preselect-hint" class="preselect-hint hidden">
+        <i data-lucide="zap" style="width:16px;height:16px;color:#fbbf24;"></i>
+        <span>已自動選取 URL 中指定的節點：<strong class="preselect-node-name"></strong>，您可以調整選擇後再按「開始轉換」</span>
+        <button class="icon-btn preselect-dismiss" id="btn-dismiss-preselect" title="關閉提示">
+          <i data-lucide="x" style="width:14px;height:14px;"></i>
+        </button>
+      </div>
+
       <!-- Bottom Bar -->
       <div class="select-bottombar">
         <div class="selected-count">
@@ -255,7 +264,7 @@
           </button>
           <button class="btn btn-primary" id="btn-start-convert" disabled>
             <i data-lucide="play" class="btn-icon"></i>
-            開始轉換
+            <span class="btn-text">開始轉換</span>
             <div class="spinner hidden" id="convert-spinner"></div>
           </button>
         </div>
@@ -292,6 +301,9 @@
                   <i data-lucide="mouse-pointer" id="icon-edit-mode"></i>
                 </button>
                 <span class="edit-mode-label" id="edit-mode-label">瀏覽模式</span>
+                <button class="icon-btn" id="btn-interactive-preview" title="互動預覽：在新分頁開啟可操作的介面（按鈕會開對應彈窗）" style="color: var(--accent-primary); margin-left: 4px;">
+                  <i data-lucide="play-circle"></i>
+                </button>
               </div>
               <div class="toolbar-group">
                 <button class="icon-btn" id="btn-undo" title="復原 (Ctrl+Z)" disabled>

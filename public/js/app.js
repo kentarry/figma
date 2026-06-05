@@ -152,15 +152,17 @@ class App {
     this.state.currentView = viewId;
 
     if (viewId === 'view-editor') {
-      setTimeout(() => {
-        if (this.visualEditor) {
-          const zoomPercent = this.visualEditor.fitToScreen();
-          const zoomEl = document.getElementById('zoom-level');
-          if (zoomEl && zoomPercent) {
-            zoomEl.textContent = `${zoomPercent}%`;
+      requestAnimationFrame(() => {
+        setTimeout(() => {
+          if (this.visualEditor) {
+            const zoomPercent = this.visualEditor.fitToScreen();
+            const zoomEl = document.getElementById('zoom-level');
+            if (zoomEl && zoomPercent) {
+              zoomEl.textContent = `${zoomPercent}%`;
+            }
           }
-        }
-      }, 150);
+        }, 200);
+      });
     }
   }
 
@@ -372,26 +374,218 @@ class App {
    * Recursively walk the parsed tree and inject Figma-exported image URLs
    * into each node's styles so CodeGenerator can render them.
    */
-  _applyImageUrls(node, imageUrls, _stats) {
+  /**
+   * True if this node IS a non-empty TEXT node or has one anywhere in its subtree.
+   * Used by the editable-output policy to decide a frame must stay a live
+   * container (real text) instead of being flattened into a picture.
+   */
+  _hasTextDescendant(node) {
+    if (!node) return false;
+    if (node.type === 'TEXT' && node.characters && String(node.characters).trim()) return true;
+    if (Array.isArray(node.children)) {
+      for (const c of node.children) {
+        if (this._hasTextDescendant(c)) return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * True if this node, or anything in its subtree, has its own exported image
+   * slice. Used by the slice engine to tell a layout container (whose parts are
+   * individually sliced → recurse) from an atomic asset (paint once → stop).
+   */
+  _subtreeHasSlice(node, imageUrls) {
+    if (!node) return false;
+    if (node.id && imageUrls[node.id]) return true;
+    if (Array.isArray(node.children)) {
+      return node.children.some(c => this._subtreeHasSlice(c, imageUrls));
+    }
+    return false;
+  }
+
+  /**
+   * The flatten render URL for a screen: its OWN Figma export if available,
+   * otherwise the largest near-full-frame descendant render (e.g. the inner
+   * "Main" frame inside a 首頁 component instance). (Retained for optional
+   * flatten use; slice mode does not call it.)
+   */
+  _findScreenRender(screen, imageUrls) {
+    if (screen.id && imageUrls[screen.id]) return imageUrls[screen.id];
+    const sb = screen.bounds || (screen.originalNode && screen.originalNode.absoluteBoundingBox);
+    const screenArea = sb ? (sb.width || 0) * (sb.height || 0) : 0;
+    let best = null, bestArea = 0;
+    const walk = (n) => {
+      if (!n) return;
+      if (n.id && imageUrls[n.id]) {
+        const b = n.bounds || (n.originalNode && n.originalNode.absoluteBoundingBox);
+        const a = b ? (b.width || 0) * (b.height || 0) : 0;
+        // only a render covering most of the screen counts as a full-frame flatten
+        if (screenArea > 0 && a >= screenArea * 0.6 && a > bestArea) { best = imageUrls[n.id]; bestArea = a; }
+      }
+      (n.children || []).forEach(walk);
+    };
+    walk(screen);
+    return best;
+  }
+
+  /**
+   * Collect every interactive control (button/link/input) anywhere under a screen
+   * and return them as a FLAT list, re-parented directly under the screen and
+   * stripped of all baked visuals — transparent, absolutely-positioned hotspots
+   * layered over the flattened render. The render already shows the buttons, so
+   * the hotspots must paint nothing (otherwise they ghost). This keeps the screen
+   * clickable while staying pixel-identical to Figma.
+   */
+  _collectHotspots(node, out) {
+    for (const child of (node.children || [])) {
+      const tag = child.htmlTag;
+      const interactive = tag === 'button' || tag === 'a' || tag === 'input';
+      if (interactive && child.bounds) {
+        child.children = [];
+        child.styles = child.styles || {};
+        delete child.styles['background-image'];
+        delete child.styles['background'];
+        delete child.styles['background-color'];
+        delete child.styles.border;
+        delete child.styles.outline;
+        child.styles['background-color'] = 'transparent';
+        child.styles.cursor = 'pointer';
+        child.imageUrl = null;
+        out.push(child);
+      } else {
+        this._collectHotspots(child, out); // dig for nested controls
+      }
+    }
+    return out;
+  }
+
+  _applyImageUrls(node, imageUrls, _stats, ancestorImaged = false, isTopScreen = false) {
     if (!node || !imageUrls) return;
     // Track stats on the first (root) call only
     const isRoot = !_stats;
     if (isRoot) {
       _stats = { total: 0, hasImage: 0, matched: 0, missingUrl: [] };
     }
+    // Tracks whether THIS node ends up carrying a flattened frame image, so its
+    // descendants know their visuals are already baked into an ancestor.
+    let appliedImage = false;
     try {
       _stats.total++;
-      
-      const hasExportedImage = node.id && imageUrls[node.id] && !isRoot;
 
-      if (node.hasImage || hasExportedImage) {
+      // ── SLICE MODE: keep every object as its own editable / resizable element ──
+      // Mark each top-level screen (so code-generator emits data-screen for the
+      // interactive runtime). Clip horizontally (never a sideways strip) but allow
+      // VERTICAL SCROLL: a popup taller than the viewport (歷史紀錄 / 快速儲值 …) then
+      // scrolls inside its own window instead of being cut off or spilling below the
+      // page. A normal screen whose content fits shows no scrollbar. We do NOT flatten
+      // — each asset stays an individual, selectable/resizable slice.
+      const _isContainer = node.type === 'CANVAS' || node.type === 'DOCUMENT';
+      const _isScreen = (isRoot && !_isContainer) || isTopScreen;
+      if (_isScreen) {
+        node._isScreen = true;
+        node.styles = node.styles || {};
+        delete node.styles.overflow;
+        node.styles['overflow-x'] = 'hidden';
+        node.styles['overflow-y'] = 'auto';
+      }
+
+      // Under a node that already baked an ancestor frame image, every
+      // non-interactive descendant just re-paints pixels the ancestor render
+      // already shows. A solid-fill box (e.g. an empty table cell) then COVERS
+      // that render with a blank rectangle, and a live TEXT copy double-prints
+      // its glyphs (the ghosted overlap). Neutralise both so only the faithful
+      // ancestor image shows. Interactive controls are left untouched.
+      if (ancestorImaged) {
+        const st = node.styles || {};
+        const interactive = node.htmlTag === 'button' || node.htmlTag === 'a' || node.htmlTag === 'input';
+        const hasText = !!(node.characters && String(node.characters).trim());
+        const ownExport = node.id && imageUrls[node.id];
+        if (!interactive) {
+          if (hasText) {
+            // Hide the live duplicate (kept in the DOM, just not painted).
+            st.visibility = 'hidden';
+          } else if (!ownExport) {
+            // A solid-colour overlay box with no image of its own — drop its fill.
+            const solidFill =
+              (st['background-image'] && st['background-image'].includes('gradient')) ||
+              (st['background-color'] && st['background-color'] !== 'transparent' && st['background-color'] !== 'rgba(0, 0, 0, 0)');
+            if (solidFill) {
+              delete st['background-color'];
+              delete st['background'];
+              if (st['background-image'] && !st['background-image'].includes('url(')) {
+                delete st['background-image'];
+              }
+            }
+          }
+        }
+        node.styles = st;
+      }
+
+      // Allow root to get its image unless it's a CANVAS/DOCUMENT container
+      const isContainerType = node.type === 'CANVAS' || node.type === 'DOCUMENT';
+      const hasExportedImage = node.id && imageUrls[node.id] && !(isRoot && isContainerType);
+
+      // ── LAYOUT-CONTAINER vs ATOMIC-ASSET ──
+      // A real slicing tool must paint each asset's OWN image, not bake the whole
+      // screen into one flattened screenshot. The previous policy made the screen
+      // frame (e.g. "Main") the image keeper and neutralised every descendant —
+      // that is exactly why the homepage came out as one giant picture with 70+
+      // empty <img> placeholders ("破圖") and no individual image data.
+      //
+      // Treat a node as a LAYOUT CONTAINER (do NOT flatten it; recurse so its
+      // children paint their own slices) when it is:
+      //   • the root, or a top-level screen (direct child of a CANVAS/DOCUMENT), or
+      //   • a FRAME whose layout holds ≥2 children that each carry their own slice.
+      // Everything else with a slice URL is an ATOMIC ASSET (INSTANCE / component /
+      // graphic / image) and is painted once, then stops (descendants baked in).
+      // A node is a pass-through layout container when its OWN children already
+      // carry their individual slices — painting (or flattening) it would bury
+      // those child slices. Only a node with no sliced children is an atomic asset
+      // worth painting itself (e.g. the whole reward table, a single background).
+      const childHasSlice = Array.isArray(node.children) &&
+        node.children.some(c => this._subtreeHasSlice(c, imageUrls));
+      const isLayoutContainer = isRoot || isTopScreen || isContainerType || childHasSlice;
+
+      if (isLayoutContainer) {
+        // Mark so downstream (e.g. the root-frame background in handleConvert) does
+        // not re-flatten this container.
+        node._layoutContainer = true;
+        node.styles = node.styles || {};
+        // A wrapper must be a real container, never an <img>: code-generator drops
+        // the children of an <img>, which would discard the very slices nested
+        // inside it (this is why nested img_left_bg / prize slides came out blank).
+        if (node.htmlTag === 'img') node.htmlTag = 'div';
+        // Strip any flattened fill that would cover the child slices painted on top.
+        if (node.styles['background-image'] && node.styles['background-image'].includes('url(')) {
+          delete node.styles['background-image'];
+          delete node.styles['background-size'];
+          delete node.styles['background-position'];
+          delete node.styles['background-repeat'];
+        }
+        node.imageUrl = null;
+      } else if (node.hasImage || hasExportedImage) {
         _stats.hasImage++;
         if (node.id && imageUrls[node.id]) {
           _stats.matched++;
           const proxyUrl = this.figmaApi.getImageProxyUrl(imageUrls[node.id]);
-          if (proxyUrl) {
+          // ── IMAGE-FIDELITY POLICY ──
+          // The OUTERMOST flattened frame image is the figma render of the whole
+          // frame, so it ALREADY contains every descendant's pixels. Re-painting a
+          // nested frame image on top stacks a second, slightly-misaligned copy of
+          // the same content → the ghosted/"doubled" banner and text. So under a
+          // node that already baked an ancestor image, withhold this node's own
+          // image and let the faithful ancestor render show through. Interactive
+          // controls (button/a/input) keep their image so they stay usable.
+          const _interactive = node.htmlTag === 'button' || node.htmlTag === 'a' || node.htmlTag === 'input';
+          if (proxyUrl && ancestorImaged && !_interactive) {
             node.styles = node.styles || {};
-            
+            delete node.styles['background-image'];
+            delete node.styles['background'];
+            delete node.styles['background-color'];
+          } else if (proxyUrl) {
+            node.styles = node.styles || {};
+
             // Clean up styles to ensure transparent PNG backgrounds show correctly and avoid overlapping borders/backgrounds
             delete node.styles.border;
             delete node.styles.outline;
@@ -402,13 +596,24 @@ class App {
             }
             
             node.styles['background-image'] = `url('${proxyUrl}')`;
-            node.styles['background-size'] = node.styles['background-size'] || 'cover';
-            node.styles['background-position'] = node.styles['background-position'] || 'center';
+            // A flattened FRAME export (a container with children) is rendered at
+            // its exact Figma bbox size, so the image must fill the box edge-to-edge.
+            // `cover` crops it whenever the export's aspect ratio differs from the
+            // box (Figma trims exports to visible content, so a 1920-wide frame can
+            // export a 1400-wide image) — that crop is what fractures the page
+            // background and shoves the baked-in content out of alignment. Stretch
+            // these to fill the box instead. Leaf graphics (logos/cards/icons) keep
+            // their aspect-preserving cover/contain so they are not distorted.
+            const isContainerFrame = Array.isArray(node.children) && node.children.length > 0;
+            const defaultBgSize = isContainerFrame ? '100% 100%' : 'cover';
+            node.styles['background-size'] = node.styles['background-size'] || defaultBgSize;
+            node.styles['background-position'] = node.styles['background-position'] || (isContainerFrame ? 'top center' : 'center');
             node.styles['background-repeat'] = 'no-repeat';
             
             // Also set imageUrl for <img> tag rendering
             node.imageUrl = proxyUrl;
             node.hasImage = true;
+            appliedImage = true;
 
             // If it's a child node and has been exported as an image asset slice,
             // we override its HTML tag to 'img' and clear its children to prevent rendering duplicate/broken HTML children.
@@ -422,7 +627,9 @@ class App {
                 if (!n) return false;
                 const tag = n.htmlTag || '';
                 const nameLower = (n.name || '').toLowerCase();
-                if (tag === 'input' || tag === 'a' || tag === 'button' || n.type === 'TEXT' || tag === 'p') return true;
+                if (tag === 'input' || tag === 'a' || tag === 'button') return true;
+                // Actual interactive element types (NOT TEXT — text is decorative in most Figma designs)
+                if (n.type === 'INPUT' || n.type === 'BUTTON') return true;
                 if (nameLower.includes('btn') || nameLower.includes('button') || 
                     nameLower.includes('close') || nameLower.includes('betall') || 
                     nameLower.includes('reselect') || nameLower.includes('按鈕') ||
@@ -431,7 +638,17 @@ class App {
                     nameLower.includes('record') || nameLower.includes('注意事項') ||
                     nameLower.includes('說明') || nameLower.includes('ok') ||
                     nameLower.includes('confirm') || nameLower.includes('cancel') ||
-                    nameLower.includes('投注') || nameLower.includes('選擇')) return true;
+                    nameLower.includes('投注') || nameLower.includes('選擇') ||
+                    nameLower.includes('領取') || nameLower.includes('兌換') ||
+                    nameLower.includes('tab') || nameLower.includes('nav') ||
+                    nameLower.includes('menu') || nameLower.includes('link') ||
+                    nameLower.includes('click') || nameLower.includes('tap') ||
+                    nameLower.includes('返回') ||
+                    nameLower.includes('確認') || nameLower.includes('確定') ||
+                    nameLower.includes('取消') || nameLower.includes('送出') ||
+                    nameLower.includes('開始') || nameLower.includes('遊戲') ||
+                    nameLower.includes('play') || nameLower.includes('start') ||
+                    nameLower.includes('go')) return true;
                 if (n.children && n.children.length > 0) {
                   return n.children.some(child => hasNestedInteractive(child));
                 }
@@ -449,7 +666,12 @@ class App {
                                        !node.children?.length;
               
               if (shouldBeImageTag) {
-                node.htmlTag = 'img';
+                // Preserve interactive tags — button/a/input must stay clickable.
+                // Use background-image (already set in styles) instead of <img>.
+                const isInteractiveTag = node.htmlTag === 'button' || node.htmlTag === 'a' || node.htmlTag === 'input';
+                if (!isInteractiveTag) {
+                  node.htmlTag = 'img';
+                }
                 node.children = []; // Clear children to prevent duplicate rendering
               }
             }
@@ -477,6 +699,7 @@ class App {
             node.styles['background-repeat'] = 'no-repeat';
             node.imageUrl = localUrl;
             node.hasImage = true;
+            appliedImage = true;
             _stats.matched++;
             console.log(`[_applyImageUrls] Fallback local image for "${nodeName}" matched to: ${localUrl}`);
           } else {
@@ -490,8 +713,11 @@ class App {
         }
       }
       if (node.children && node.children.length > 0) {
+        // Children of a CANVAS/DOCUMENT root are top-level screens — never flatten
+        // them into a single screenshot; let their own assets slice through.
+        const childrenAreTopScreens = node.type === 'CANVAS' || node.type === 'DOCUMENT';
         for (const child of node.children) {
-          this._applyImageUrls(child, imageUrls, _stats);
+          this._applyImageUrls(child, imageUrls, _stats, ancestorImaged || appliedImage, childrenAreTopScreens);
         }
       }
     } catch (err) {
@@ -535,7 +761,57 @@ class App {
     try {
       node.styles = node.styles || {};
 
-      const isFlexContainer = node.styles.display === 'flex';
+      let isFlexContainer = node.styles.display === 'flex';
+
+      // ── CAROUSEL / FILMSTRIP DETECTION ──
+      // A swiper lays its slides in a strip far longer than the visible window —
+      // slide N's Figma bounds start at/after the frame's right (or bottom) edge,
+      // meant to be revealed by swiper JS at runtime. Figma marks the wrapper as
+      // auto-layout, so we'd otherwise render it as flex and squeeze every slide
+      // into the narrow window while each slide's image keeps its full size — the 4
+      // prize/超商 cards then pile up on top of each other. Lay such a strip out by
+      // its absolute Figma coordinates and clip it instead, so only the first slide
+      // shows (the rest stay in the DOM, off-screen, keeping their real slices).
+      // Never treat a top-level SCREEN as a filmstrip: a screen with a tall child
+      // (a popup taller than the viewport) is scrollable content, not a horizontal
+      // carousel — clipping it here would override its overflow-y:auto and stop it
+      // scrolling (e.g. the 交付 dialog). Only real inner strips (swiper) qualify.
+      let isFilmstrip = false;
+      if (!isRoot && !node._isScreen && node.bounds && Array.isArray(node.children) && node.children.length >= 2) {
+        const right = node.bounds.x + node.bounds.width;
+        const bottom = node.bounds.y + node.bounds.height;
+        isFilmstrip = node.children.some(c => {
+          const b = c.bounds;
+          return b && (b.x >= right - 1 || b.y >= bottom - 1);
+        });
+      }
+      if (isFilmstrip) {
+        isFlexContainer = false;
+        delete node.styles.display;
+        delete node.styles['flex-direction'];
+        delete node.styles['justify-content'];
+        delete node.styles['align-items'];
+        delete node.styles.gap;
+        node.styles.overflow = 'hidden';
+      }
+
+      // A Figma auto-layout frame has a definite size. When one of its children
+      // uses flex-grow (Figma "FILL"), an `auto` main-axis size on the container
+      // collapses to 0 — flex-basis:0 on the grow child wins over its own height,
+      // and the container shrinks to nothing. Pin the container's main-axis size
+      // to its Figma bounds so the FILL child resolves to the designed height.
+      if (isFlexContainer && node.bounds && Array.isArray(node.children)) {
+        const mainAxisProp = (node.originalNode && node.originalNode.layoutMode === 'HORIZONTAL')
+          ? 'width' : 'height';
+        const hasGrowChild = node.children.some(c => {
+          const f = c.styles && (c.styles.flex || c.styles['flex-grow']);
+          return f && f !== 'none' && f !== '0' && f !== '0 0 auto';
+        });
+        const cur = node.styles[mainAxisProp];
+        if (hasGrowChild && (!cur || cur === 'auto')) {
+          node.styles[mainAxisProp] = `${Math.round(node.bounds[mainAxisProp])}px`;
+        }
+      }
 
       if (isRoot && node.bounds) {
         // Root frame: use relative positioning, set explicit size
@@ -553,16 +829,46 @@ class App {
       }
 
       if (node.children) {
+        // Figma auto-layout (flex) frames can still hold children whose
+        // `layoutPositioning` is "ABSOLUTE": those are pinned over the frame and
+        // must NOT take part in the flex flow. If they stay in flow they occupy
+        // vertical/horizontal space and shove their siblings aside — which is
+        // exactly how a full-page background slice "breaks" the wrapper and leaves
+        // the real content misaligned below it.
+        const absChildren = isFlexContainer
+          ? node.children.filter(c => c.originalNode && c.originalNode.layoutPositioning === 'ABSOLUTE')
+          : [];
+        if (absChildren.length && (!node.styles.position || node.styles.position === 'static')) {
+          // The flex frame must become a positioning context to anchor them.
+          node.styles.position = 'relative';
+        }
+
         for (let i = 0; i < node.children.length; i++) {
           const child = node.children[i];
+          const childIsAbsolute = !!(child.originalNode && child.originalNode.layoutPositioning === 'ABSOLUTE');
           if (child.bounds && node.bounds) {
             child.styles = child.styles || {};
-            // Only apply absolute positioning if the parent doesn't use auto-layout (flex)
-            if (!isFlexContainer) {
+            if (!isFlexContainer || childIsAbsolute) {
+              // Absolutely positioned: either the whole frame is non-flex, or this
+              // specific child opted out of the auto-layout flow.
               child.styles.position = 'absolute';
               child.styles.left = `${Math.round(child.bounds.x - node.bounds.x)}px`;
               child.styles.top = `${Math.round(child.bounds.y - node.bounds.y)}px`;
               // Preserve Figma layer order: later children render on top
+              child.styles['z-index'] = String(i + 1);
+              if (childIsAbsolute) {
+                // Strip auto-layout sizing that would fight absolute positioning.
+                delete child.styles.flex;
+                delete child.styles['flex-grow'];
+                delete child.styles['align-self'];
+              }
+            } else if (absChildren.length) {
+              // In-flow flex sibling living next to absolute siblings: keep it in
+              // the flex flow, but give it a stacking context so Figma's paint
+              // order (later child = on top) still holds against the absolute layers.
+              if (!child.styles.position || child.styles.position === 'static') {
+                child.styles.position = 'relative';
+              }
               child.styles['z-index'] = String(i + 1);
             }
           }

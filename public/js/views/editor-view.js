@@ -1,5 +1,6 @@
 import { VisualEditor } from '../visual-editor.js';
 import { copyToClipboard, downloadAsZip, escapeHtml } from '../utils.js';
+import { interactiveRuntimeMarkup, stripRwdScript, stripEditorChrome } from '../interactive-runtime.js';
 
 /**
  * EditorView — owns the VisualEditor instance and coordinates all editor-view
@@ -101,8 +102,22 @@ export class EditorView {
       this._buildDesignTree(domTree, document.getElementById('design-tree'));
       // Check for image loading errors after iframe loads
       this._checkImageErrors();
-      // Set initial device preset (fitToScreen is called later when view becomes visible)
-      this.visualEditor.setDevicePreset(this.app.DEVICE_PRESETS.win);
+      // Set initial device preset (fitToScreen is called later when view becomes
+      // visible). For a Figma design with known bounds, use the design-sized
+      // preset — otherwise the iframe stays at the default desktop 1280×720 and
+      // CLIPS the (often much taller) page. This handler fires on iframe load,
+      // which for a heavy page can resolve AFTER the convert flow's own preset
+      // call, so it must pick the right preset itself rather than always WIN.
+      const tree = this.app.state.parsedTree;
+      const figmaPreset = this.app.DEVICE_PRESETS.figma;
+      const useFigmaPreset = !this.app.state.isLocalMode && figmaPreset && tree && tree.bounds;
+      this.visualEditor.setDevicePreset(useFigmaPreset ? figmaPreset : this.app.DEVICE_PRESETS.win);
+      // Fit the (now correctly-sized) preset into the viewport. This must run
+      // AFTER setDevicePreset — the iframe's own onload runs setScreen('__all__')
+      // BEFORE this handler, so any fit it did used the stale default preset.
+      // fitToScreen self-retries until the wrapper is laid out, so it's safe to
+      // call even if the editor view isn't visible yet.
+      this.visualEditor.fitToScreen();
     };
 
     // Hook content change for auto-save
@@ -151,6 +166,13 @@ export class EditorView {
       }
       
       this.app.toast(`已載入檔案: ${selectedPath.split('/').pop().split('\\').pop()}`, 'info');
+    });
+
+    // Handle window resize to automatically recalculate and fit preview scale
+    window.addEventListener('resize', () => {
+      if (this.app.state.currentView === 'view-editor' && this.visualEditor) {
+        this.visualEditor.fitToScreen();
+      }
     });
 
     this._initPanelResizers();
@@ -471,7 +493,7 @@ export class EditorView {
             htmlBody = rewriteImagePaths(htmlBody, imageFiles);
             zipFiles.push({
               name: htmlName,
-              content: `<!DOCTYPE html>\n<html>\n<head>\n<meta charset="UTF-8">\n<link rel="stylesheet" href="style.css">\n</head>\n<body>\n${htmlBody}\n</body>\n</html>`
+              content: `<!DOCTYPE html>\n<html>\n<head>\n<meta charset="UTF-8">\n<link rel="stylesheet" href="style.css">\n</head>\n<body>\n${stripEditorChrome(htmlBody)}\n${interactiveRuntimeMarkup()}\n</body>\n</html>`
             });
           }
           let cssContent = currentActiveCode.css;
@@ -481,7 +503,10 @@ export class EditorView {
         } else {
           let htmlBody = rewriteImagePaths(currentActiveCode.html, imageFiles);
           let cssContent = rewriteImagePaths(currentActiveCode.css, imageFiles);
-          zipFiles.push({ name: 'index.html', content: `<!DOCTYPE html>\n<html>\n<head>\n<meta charset="UTF-8">\n<link rel="stylesheet" href="style.css">\n</head>\n<body>\n${htmlBody}\n</body>\n</html>` });
+          // Inline the CSS (not just <link>) so the interactive HTML is fully
+          // operable on its own — if style.css is ever opened without its sibling
+          // file, the buttons would otherwise have no size and nothing would click.
+          zipFiles.push({ name: 'index.html', content: `<!DOCTYPE html>\n<html>\n<head>\n<meta charset="UTF-8">\n<link rel="stylesheet" href="style.css">\n<style>\n${cssContent}\n</style>\n</head>\n<body>\n${stripEditorChrome(htmlBody)}\n${interactiveRuntimeMarkup()}\n</body>\n</html>` });
           zipFiles.push({ name: 'style.css', content: cssContent });
           zipFiles.push({ name: 'prompt.md', content: this.app.state.generatedPrompt });
         }
@@ -522,9 +547,7 @@ export class EditorView {
     });
 
     document.getElementById('btn-zoom-reset').addEventListener('click', () => {
-      this.visualEditor.zoom = 100;
-      this.visualEditor.setZoom(100);
-      document.getElementById('zoom-level').textContent = '100%';
+      this.visualEditor.fitToScreen();
     });
 
     // Device preset buttons
@@ -557,10 +580,20 @@ export class EditorView {
       }
     });
 
-    // Save now button
+    // Save now button.
+    // Local mode writes back to the source file; Figma mode has no source file on
+    // disk, so "save" means exporting the edited result — route it to Download ZIP
+    // (otherwise the button would silently do nothing for Figma conversions).
     const saveBtn = document.getElementById('btn-save-now');
     if (saveBtn) {
-      saveBtn.addEventListener('click', () => this._saveToServer());
+      saveBtn.addEventListener('click', () => {
+        if (this.app.state.isLocalMode) {
+          this._saveToServer();
+        } else {
+          this.app.toast('Figma 模式：將編輯結果匯出為新檔案 (ZIP)…', 'info');
+          document.getElementById('btn-download-zip')?.click();
+        }
+      });
     }
 
     // Restore button
@@ -639,6 +672,43 @@ export class EditorView {
         }
         this.app.toast(newMode ? '已進入編輯模式 - 點擊元素可選取編輯，雙擊可編輯文字' : '已切換為瀏覽模式 - 可正常操作介面', 'info');
       });
+    }
+
+    // Interactive preview: open the operable interface in a new tab (same runtime as
+    // the export, so what you test here is exactly what ships in the ZIP).
+    const interactiveBtn = document.getElementById('btn-interactive-preview');
+    if (interactiveBtn) {
+      interactiveBtn.addEventListener('click', () => this._openInteractivePreview());
+    }
+  }
+
+  /**
+   * Build the operable interactive HTML (button→popup wiring) and open it in a new
+   * browser tab. Reuses the export runtime; absolutises proxy/asset URLs so images
+   * load over the dev server from the blob: page.
+   */
+  _openInteractivePreview() {
+    try {
+      const code = this.visualEditor.getModifiedCode();
+      const origin = window.location.origin;
+      const absolutise = (s) => (s || '')
+        .split('"/api/figma/').join('"' + origin + '/api/figma/')
+        .split("'/api/figma/").join("'" + origin + '/api/figma/')
+        .split('(/api/figma/').join('(' + origin + '/api/figma/')
+        .split('"/ingame-assets/').join('"' + origin + '/ingame-assets/')
+        .split("'/ingame-assets/").join("'" + origin + '/ingame-assets/')
+        .split('(/ingame-assets/').join('(' + origin + '/ingame-assets/');
+      const html = absolutise(stripEditorChrome(code.html));
+      const css = absolutise(code.css);
+      const doc = `<!DOCTYPE html>\n<html>\n<head>\n<meta charset="UTF-8">\n<title>互動預覽</title>\n<style>\n${css}\n</style>\n</head>\n<body>\n${html}\n${interactiveRuntimeMarkup()}\n</body>\n</html>`;
+      const blob = new Blob([doc], { type: 'text/html' });
+      const url = URL.createObjectURL(blob);
+      window.open(url, '_blank');
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      this.app.toast('已開啟互動預覽：點按鈕即可開啟對應彈窗', 'success');
+    } catch (err) {
+      this.app.toast('互動預覽失敗：' + err.message, 'error');
+      console.error('[InteractivePreview]', err);
     }
   }
 
@@ -810,76 +880,100 @@ export class EditorView {
     const select = document.getElementById('select-editor-screen');
     if (!select) return;
 
-    // Determine if this is the World Cup project (otherwise hide virtual screens)
-    let isWorldCup = true;
-    const fileKey = this.app.state.fileKey;
-    const isFigmaMode = tree && !this.visualEditor.currentHtml?.includes('ingame__container');
-    if (isFigmaMode) {
-      isWorldCup = false;
-      if (fileKey === 'tEJWXLBb2i2rNZ56HKJ26w') {
-        isWorldCup = true;
-      } else {
-        const checkNode = (node) => {
-          if (!node) return false;
-          const name = (node.name || '').toLowerCase();
-          if (name.includes('投注') || name.includes('世足') || name.includes('足球') || name.includes('預測')) return true;
-          if (node.children) return node.children.some(checkNode);
-          return false;
-        };
-        if (tree && checkNode(tree)) {
-          isWorldCup = true;
-        }
-      }
-    }
-
-    // Whitelist patterns for friendly labels
-    const SCREEN_LABELS = [
-      { pattern: '主畫面', label: '主畫面' },
-      { pattern: 'ingame', label: '主畫面 (ingame)' },
-      { pattern: 'in-game', label: '主畫面 (in-game)' },
-      { pattern: '投注畫面1', label: '投注畫面 (分組賽)' },
-      { pattern: '投注畫面2', label: '投注畫面 (淘汰賽)' },
-    ];
-
-    // Additional virtual screens (popups, not Figma top-level frames)
-    const VIRTUAL_SCREENS = isWorldCup ? [
-      { value: 'question', label: '📋 活動說明' },
-      { value: 'record', label: '📊 查看結果' },
-    ] : [];
-
     // Reset screenNodes mapping for new tree
     this.app.state.screenNodes = {};
     const screens = [];
 
+    // When the converted tree is a whole page (CANVAS/DOCUMENT), every direct child
+    // frame IS a screen the user designed — including popups whose all-lowercase
+    // underscore names (popup__main__change …) would otherwise be misread as
+    // component assets and dropped from the dropdown. Skip the component-name filter
+    // for those so all screens are listed.
+    const treeIsPage = !!(tree && (tree.type === 'CANVAS' || tree.type === 'DOCUMENT'));
+
+    // Build a geometry map keyed by screen name from the Figma bounds. This is the
+    // SOURCE OF TRUTH for screen switching: the page frames often use width:100% /
+    // auto in CSS, so measuring the DOM gives the parent's size, not the frame's —
+    // which is what made the container fail to resize. Figma bounds are exact.
+    const rootBounds = (tree && (tree.bounds || (tree.originalNode && tree.originalNode.absoluteBoundingBox))) || null;
+    const screenGeometry = { rootBounds, byName: {} };
+
     if (tree && tree.children && tree.children.length > 0) {
+      // Step 1: collect all FRAME-type children with their bounds
+      const candidates = [];
       for (const child of tree.children) {
         if (!child.name || !child.visible) continue;
-
-        // Match frames, groups, or components that look like screens
-        const isFrameOrGroup = child.type === 'FRAME' || child.type === 'GROUP' || child.type === 'COMPONENT' || child.type === 'INSTANCE';
-
-        // Check size if bounds exist
+        // Only true FRAME nodes qualify as pages (not COMPONENT/INSTANCE/GROUP which are components)
+        const SCREEN_TYPES = ['FRAME', 'GROUP', 'COMPONENT', 'COMPONENT_SET', 'SECTION', 'INSTANCE'];
+        if (!SCREEN_TYPES.includes(child.type)) continue;
         const bounds = child.bounds || (child.originalNode && child.originalNode.absoluteBoundingBox);
-        const isScreenSize = !bounds || (bounds.width > 200 && bounds.height > 200);
+        if (!bounds || bounds.width <= 0 || bounds.height <= 0) continue;
+        candidates.push({ child, bounds });
+      }
 
-        if (isFrameOrGroup && isScreenSize) {
-          // Store screen node ID mapping
+      // Step 2: filter to page-level frames only.
+      // Component/asset frames typically use all-lowercase-underscore names (e.g. betbox_bg, btn_active).
+      // Real page frames use Chinese characters, spaces, or Title Case (e.g. 主畫面 1, 投注畫面1 1).
+      // Size guard: keep frames that are reasonably large in absolute terms. We use a
+      // loose threshold (15% of the largest, floored at 200px) so that genuine page
+      // frames of differing sizes (e.g. a full-bleed bg vs a narrower panel) all survive,
+      // while tiny component frames are still dropped.
+      const maxWidth = candidates.reduce((m, c) => Math.max(m, c.bounds.width), 0);
+      const minPageWidth = maxWidth > 0 ? Math.min(300, Math.max(100, maxWidth * 0.10)) : 100;
+
+      const looksLikeComponent = (name) => {
+        const trimmed = name.trim();
+        // Never filter names containing CJK characters — those are real page names
+        if (/[\u4e00-\u9fff\u3400-\u4dbf]/.test(trimmed)) return false;
+        // Only filter names that look like CSS class/component asset names:
+        // must contain an underscore AND be all-lowercase AND be short (e.g. btn_active, betbox_bg)
+        // Names like ingame1, ingamebg, popbg-bg2 should NOT be filtered out
+        if (trimmed.length > 30) return false; // Long names are usually real page labels
+        return /^[a-z][a-z0-9]*_[a-z0-9_]*$/.test(trimmed);
+      };
+
+      // For same-named duplicates (e.g. several 'ingamebg' frames), keep the LARGEST
+      // one — that's the complete page that includes the background. The dropdown
+      // still gets a single entry per name. setScreenFigma later focuses the element
+      // whose CSS position matches these bounds, so the two stay consistent.
+      const considerCandidate = ({ child, bounds }) => {
+        const cand = { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
+        const ex = screenGeometry.byName[child.name];
+        if (!ex || (cand.width * cand.height) > (ex.width * ex.height)) {
+          screenGeometry.byName[child.name] = cand;
           this.app.state.screenNodes[child.name] = child.id;
+        }
+      };
 
-          // Check if we have a friendly label for this frame name
-          let label = child.name;
-          for (const item of SCREEN_LABELS) {
-            if (child.name.includes(item.pattern)) {
-              label = item.label;
-              break;
-            }
+      const seenNames = new Set();
+      for (const { child, bounds } of candidates) {
+        if (!treeIsPage && looksLikeComponent(child.name)) continue;   // skip asset/component frames (only when not a full page)
+        if (bounds.width < minPageWidth) continue;       // skip frames much smaller than main screens
+        considerCandidate({ child, bounds });             // record largest bounds per name
+        if (seenNames.has(child.name)) continue;          // de-duplicate the dropdown entry
+        seenNames.add(child.name);
+        screens.push({ value: child.name, label: child.name });
+      }
+
+      // Step 3: fallback — if strict filter removed everything, include all size-passing candidates
+      if (screens.length === 0) {
+        const seen2 = new Set();
+        for (const { child, bounds } of candidates) {
+          if (bounds.width >= minPageWidth) {
+            considerCandidate({ child, bounds });
+            if (seen2.has(child.name)) continue;
+            seen2.add(child.name);
+            screens.push({ value: child.name, label: child.name });
           }
-          screens.push({ value: child.name, label: label });
         }
       }
     }
 
-    // Fallback if no screens found
+    // Expose the geometry map to the visual editor for screen switching.
+    if (this.visualEditor) this.visualEditor.screenGeometry = screenGeometry;
+    this.app.state.screenGeometry = screenGeometry;
+
+    // Fallback if no screens found at all
     if (screens.length === 0) {
       screens.push({ value: 'main', label: '主畫面' });
     }
@@ -896,6 +990,13 @@ export class EditorView {
     });
 
     select.innerHTML = '';
+
+    // Always add "全部顯示" as first option so all frames are visible on load
+    const allOption = document.createElement('option');
+    allOption.value = '__all__';
+    allOption.textContent = '全部顯示';
+    select.appendChild(allOption);
+
     for (const screen of screens) {
       const option = document.createElement('option');
       option.value = screen.value;
@@ -903,30 +1004,14 @@ export class EditorView {
       select.appendChild(option);
     }
 
-    // Add separator and virtual screens
-    if (VIRTUAL_SCREENS.length > 0) {
-      const separator = document.createElement('option');
-      separator.disabled = true;
-      separator.textContent = '── 彈窗畫面 ──';
-      select.appendChild(separator);
-      for (const vs of VIRTUAL_SCREENS) {
-        const option = document.createElement('option');
-        option.value = vs.value;
-        option.textContent = vs.label;
-        select.appendChild(option);
-      }
-    }
+    // NOTE: the screen-change handler is registered once via addEventListener in
+    // _initEditorToolbar(). We intentionally do NOT add an onchange handler here —
+    // having both fired setScreen() twice per switch and raced two fitToScreen
+    // passes, which caused intermittent layout glitches.
 
-    // Listen for screen change
-    select.onchange = () => {
-      const selectedValue = select.value;
-      this.visualEditor.setScreen(selectedValue);
-    };
-
-    // Auto-select and initialize the first screen of the new project
-    if (select.value) {
-      this.visualEditor.setScreen(select.value);
-    }
+    // Default to showing all frames (not just the first detected screen)
+    select.value = '__all__';
+    this.visualEditor.setScreen('__all__');
   }
 
   // ─────────────────────── All-Device Preview ───────────────────────

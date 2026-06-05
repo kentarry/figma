@@ -75,7 +75,7 @@ const csrfProtection = (req, res, next) => {
 };
 
 const app = express();
-const PORT = 3000;
+const PORT = process.env.PORT || 3000;
 const FIGMA_API = 'https://api.figma.com/v1';
 
 app.use(express.json({ limit: '50mb' }));
@@ -300,6 +300,30 @@ app.get('/api/figma/images/:fileKey', async (req, res) => {
   }
 });
 
+// ── Outbound image-fetch concurrency limiter ──
+// A burst of image-proxy requests (e.g. when switching pages in the editor) can
+// fire dozens of simultaneous fetches to Figma's S3 URLs, triggering rate limits
+// (429) or timeouts. We cap how many *uncached* fetches run at once; disk-cache
+// hits bypass this entirely and are served immediately.
+const IMG_FETCH_CONCURRENCY = 5;
+let activeImgFetches = 0;
+const imgFetchQueue = [];
+function acquireImgSlot() {
+  if (activeImgFetches < IMG_FETCH_CONCURRENCY) {
+    activeImgFetches++;
+    return Promise.resolve();
+  }
+  return new Promise(resolve => imgFetchQueue.push(resolve));
+}
+function releaseImgSlot() {
+  const next = imgFetchQueue.shift();
+  if (next) {
+    next(); // hand the slot directly to the next waiter (activeImgFetches stays the same)
+  } else {
+    activeImgFetches--;
+  }
+}
+
 app.get('/api/figma/image-proxy', async (req, res) => {
   const { url } = req.query;
   if (!url) return res.status(400).json({ error: 'Missing url query parameter.' });
@@ -310,10 +334,7 @@ app.get('/api/figma/image-proxy', async (req, res) => {
     const allowedDomains = ['s3-alpha-sig.figma.com', 'figma-alpha-sig.s3.amazonaws.com', 'figma.com'];
     const isAllowed = allowedDomains.some(domain => 
       parsedUrl.hostname === domain || parsedUrl.hostname.endsWith('.' + domain)
-    ) || (
-      parsedUrl.hostname.endsWith('.amazonaws.com') && 
-      parsedUrl.hostname.includes('figma')
-    );
+    ) || (parsedUrl.hostname.includes('figma') && parsedUrl.hostname.endsWith('.amazonaws.com'));
     if (!isAllowed) {
       console.warn(`[SSRF Blocked] URL: ${url}`);
       return res.status(403).json({ error: 'Forbidden domain for image proxy.' });
@@ -334,64 +355,70 @@ app.get('/api/figma/image-proxy', async (req, res) => {
   const MAX_RETRIES = 2;
   const TIMEOUT_MS = 30000; // 30s for large images
 
-  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-    try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  // Throttle uncached outbound fetches so a page-switch burst doesn't overwhelm Figma.
+  await acquireImgSlot();
+  try {
+    for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+      try {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), TIMEOUT_MS);
 
-      const imageRes = await fetch(url, { signal: controller.signal });
-      clearTimeout(timeout);
+        const imageRes = await fetch(url, { signal: controller.signal });
+        clearTimeout(timeout);
 
-      if (!imageRes.ok) {
-        if (attempt < MAX_RETRIES && (imageRes.status >= 500 || imageRes.status === 429)) {
-          console.warn(`[Image Proxy] Attempt ${attempt + 1} failed (${imageRes.status}), retrying...`);
-          await new Promise(r => setTimeout(r, 1000 * (attempt + 1)));
-          continue;
-        }
-        // 403 = Figma image URL has expired
-        if (imageRes.status === 403) {
+        if (!imageRes.ok) {
+          if (attempt < MAX_RETRIES && (imageRes.status >= 500 || imageRes.status === 429)) {
+            console.warn(`[Image Proxy] Attempt ${attempt + 1} failed (${imageRes.status}), retrying...`);
+            await new Promise(r => setTimeout(r, 1000 * (attempt + 1)));
+            continue;
+          }
+          // 403 = Figma image URL has expired
+          if (imageRes.status === 403) {
+            res.set('Access-Control-Allow-Origin', '*');
+            return res.status(403).json({
+              error: 'Figma 圖片 URL 已過期，請重新執行一鍵切版以取得新的圖片連結。',
+              expired: true,
+            });
+          }
           res.set('Access-Control-Allow-Origin', '*');
-          return res.status(403).json({
-            error: 'Figma 圖片 URL 已過期，請重新執行一鍵切版以取得新的圖片連結。',
-            expired: true,
+          return res.status(imageRes.status).json({
+            error: `Failed to fetch image (HTTP ${imageRes.status})`,
+            url: url.substring(0, 100) + '...',
           });
         }
+
+        const contentType = imageRes.headers.get('content-type') || 'image/png';
+        res.set('Content-Type', contentType);
+        // Cache successfully fetched images for 1 day in the browser (server disk cache persists longer)
+        res.set('Cache-Control', 'public, max-age=86400');
         res.set('Access-Control-Allow-Origin', '*');
-        return res.status(imageRes.status).json({
-          error: `Failed to fetch image (HTTP ${imageRes.status})`,
-          url: url.substring(0, 100) + '...',
+
+        const buffer = Buffer.from(await imageRes.arrayBuffer());
+
+        // Save cache asynchronously
+        saveCachedImage(url, buffer, contentType).catch(e => {
+          console.error('[Image Cache] Background write failed:', e);
         });
-      }
 
-      const contentType = imageRes.headers.get('content-type') || 'image/png';
-      res.set('Content-Type', contentType);
-      // Cache successfully fetched images for 1 hour in the browser
-      res.set('Cache-Control', 'public, max-age=3600');
-      res.set('Access-Control-Allow-Origin', '*');
-
-      const buffer = Buffer.from(await imageRes.arrayBuffer());
-      
-      // Save cache asynchronously
-      saveCachedImage(url, buffer, contentType).catch(e => {
-        console.error('[Image Cache] Background write failed:', e);
-      });
-
-      res.send(buffer);
-      return;
-    } catch (err) {
-      if (err.name === 'AbortError') {
-        console.warn(`[Image Proxy] Timeout after ${TIMEOUT_MS}ms for: ${url.substring(0, 80)}...`);
+        res.send(buffer);
+        return;
+      } catch (err) {
+        if (err.name === 'AbortError') {
+          console.warn(`[Image Proxy] Timeout after ${TIMEOUT_MS}ms for: ${url.substring(0, 80)}...`);
+          if (attempt < MAX_RETRIES) {
+            continue;
+          }
+          return res.status(504).json({ error: `Image proxy timeout (${TIMEOUT_MS}ms). The image may be too large or the URL may have expired.` });
+        }
+        console.error('[Image Proxy] Error:', err.message);
         if (attempt < MAX_RETRIES) {
           continue;
         }
-        return res.status(504).json({ error: `Image proxy timeout (${TIMEOUT_MS}ms). The image may be too large or the URL may have expired.` });
+        return res.status(500).json({ error: `Failed to proxy image: ${err.message}` });
       }
-      console.error('[Image Proxy] Error:', err.message);
-      if (attempt < MAX_RETRIES) {
-        continue;
-      }
-      return res.status(500).json({ error: `Failed to proxy image: ${err.message}` });
     }
+  } finally {
+    releaseImgSlot();
   }
 });
 
@@ -462,25 +489,23 @@ app.get('/api/figma/auto-convert', async (req, res) => {
         targetNode.children && targetNode.children.length > 0;
 
       if (isComplexNode) {
-        // Node is a FRAME with children - fetch just this node at full depth
-        console.log(`[Auto-Convert] Node "${targetNode.name}" is a complex frame (${targetNode.children.length} children). Fetching at full depth...`);
-        scope = 'node';
+        // Node is a FRAME with children. Fetch the FULL PAGE (not just this node)
+        // so that all sibling top-level frames on the same canvas are available
+        // for multi-page switching. The requested node becomes the focus screen.
+        console.log(`[Auto-Convert] Node "${targetNode.name}" is a complex frame (${targetNode.children.length} children). Expanding to full page so sibling frames are switchable...`);
+        scope = 'page';
         await delay(1500);
-        const nodeUrl = buildUrl(`${FIGMA_API}/files/${fileKey}/nodes`, {
-          ids: normalizedId,
-          depth: 10,
-          geometry: 'paths',
-        });
+        const fullUrl = buildUrl(`${FIGMA_API}/files/${fileKey}`, { depth: 10, geometry: 'paths' });
 
-        const nodeCacheKey = `auto-node:${nodeUrl}`;
-        let nodeCacheData = await getCachedResponse(nodeCacheKey);
-        if (nodeCacheData) {
-          nodeData = nodeCacheData;
+        const fullCacheKey = `auto-page:${fullUrl}`;
+        let fullCacheData = await getCachedResponse(fullCacheKey);
+        if (fullCacheData) {
+          nodeData = fullCacheData;
         } else {
-          const nodeRes = await figmaFetch(nodeUrl, token);
-          if (handleFigmaError(nodeRes, res)) return;
-          nodeData = await nodeRes.json();
-          await setCachedResponse(nodeCacheKey, nodeData);
+          const fullRes = await figmaFetch(fullUrl, token);
+          if (handleFigmaError(fullRes, res)) return;
+          nodeData = await fullRes.json();
+          await setCachedResponse(fullCacheKey, nodeData);
         }
       } else {
         // Node is a simple element (RECTANGLE, TEXT, etc.) - fetch the FULL page
@@ -523,7 +548,8 @@ app.get('/api/figma/auto-convert', async (req, res) => {
     
     function isGraphicOnly(n) {
       if (!n) return false;
-      if (n.type === 'TEXT') return false;
+      // TEXT is considered graphic — Figma's render API renders it perfectly as an image
+      if (n.type === 'TEXT') return true;
       if (n.children && n.children.length > 0) {
         return n.children.every(child => isGraphicOnly(child));
       }
@@ -535,20 +561,21 @@ app.get('/api/figma/auto-convert', async (req, res) => {
       if (!n) return false;
       const type = n.type || '';
       const nameLower = (n.name || '').toLowerCase();
-      
-      if (type === 'TEXT') return true;
-      
+      // Text is decorative in most Figma designs — handled as a graphic/image,
+      // so a leaf TEXT node is not treated as interactive here.
+
       // If the node itself has no children, it cannot contain nested HTML text/inputs
       // and therefore must be rendered/exported as a single image.
       if (isRootCheck && (!n.children || n.children.length === 0)) {
         return false;
       }
-      
+
       if (type === 'INPUT' || type === 'BUTTON') return true;
-      
+
+      // Match interactive elements by name on descendants (not the root frame itself).
       if (!isRootCheck) {
-        if (nameLower.includes('btn') || nameLower.includes('button') || 
-            nameLower.includes('close') || nameLower.includes('betall') || 
+        if (nameLower.includes('btn') || nameLower.includes('button') ||
+            nameLower.includes('close') || nameLower.includes('betall') ||
             nameLower.includes('reselect') || nameLower.includes('按鈕') ||
             nameLower.includes('arrow') || nameLower.includes('switch') ||
             nameLower.includes('question') || nameLower.includes('result') ||
@@ -556,9 +583,19 @@ app.get('/api/figma/auto-convert', async (req, res) => {
             nameLower.includes('說明') || nameLower.includes('ok') ||
             nameLower.includes('confirm') || nameLower.includes('cancel') ||
             nameLower.includes('投注') || nameLower.includes('選擇') ||
-            nameLower.includes('?') || nameLower.includes('關閉')) return true;
+            nameLower.includes('?') || nameLower.includes('關閉') ||
+            nameLower.includes('領取') || nameLower.includes('兌換') ||
+            nameLower.includes('tab') || nameLower.includes('nav') ||
+            nameLower.includes('menu') || nameLower.includes('link') ||
+            nameLower.includes('click') || nameLower.includes('tap') ||
+            nameLower.includes('返回') ||
+            nameLower.includes('確認') || nameLower.includes('確定') ||
+            nameLower.includes('取消') || nameLower.includes('送出') ||
+            nameLower.includes('開始') || nameLower.includes('遊戲') ||
+            nameLower.includes('play') || nameLower.includes('start') ||
+            nameLower.includes('go')) return true;
       }
-      
+
       if (n.children && n.children.length > 0) {
         return n.children.some(child => hasNestedInteractive(child, false));
       }
@@ -605,10 +642,27 @@ app.get('/api/figma/auto-convert', async (req, res) => {
       }
       console.log(`[Auto-Convert] scope=node, targetNode found: ${!!targetNode}, exportIds: ${exportIds.length}`);
     } else if (nodeData.document) {
-      // Full page mode: process all children of all pages
+      // Full page mode. If a focus node was requested, only export the page (canvas)
+      // that contains it — exporting every page of a large file risks rate limits and
+      // slow loads. Otherwise fall back to exporting all pages.
       const pages = nodeData.document.children || [];
-      console.log(`[Auto-Convert] scope=page, pages: ${pages.length}`);
-      for (const page of pages) {
+      const pageContainsId = (page, id) => {
+        if (!id || !page.children) return false;
+        const stack = [...page.children];
+        while (stack.length) {
+          const n = stack.pop();
+          if (n.id === id) return true;
+          if (n.children) stack.push(...n.children);
+        }
+        return false;
+      };
+      let pagesToExport = pages;
+      if (focusNodeId) {
+        const focusPage = pages.find(p => p.id === focusNodeId || pageContainsId(p, focusNodeId));
+        if (focusPage) pagesToExport = [focusPage];
+      }
+      console.log(`[Auto-Convert] scope=page, exporting ${pagesToExport.length}/${pages.length} page(s)`);
+      for (const page of pagesToExport) {
         const pageChildren = page.children || [];
         console.log(`[Auto-Convert]   Page "${page.name}": ${pageChildren.length} children`);
         for (const child of pageChildren) {
@@ -680,7 +734,15 @@ app.get('/api/figma/auto-convert', async (req, res) => {
     // When the render API is rate-limited, use GET /v1/files/{key}/images
     // which returns URLs for all image fills by their imageRef hash.
     // This is a DIFFERENT endpoint with separate rate limits.
-    if (renderApiFailed && Object.keys(images).length === 0) {
+    //
+    // Trigger on ANY render-API rate-limit (renderApiFailed), NOT only when the whole
+    // export came back empty. The render loop `break`s on the first 429, so when a big
+    // file needs several batches a mid-run 429 leaves the EARLY batches populated but
+    // every LATER node missing its URL — those nodes then render as blank boxes
+    // (e.g. only the first cards' flags show, the rest vanish). The fill API fills in
+    // exactly those missing image-fill nodes. We only fill nodes still lacking a URL,
+    // so successfully render-exported nodes keep their (higher-fidelity) render.
+    if (renderApiFailed) {
       console.log(`[Auto-Convert] === Using Image Fill API fallback ===`);
       try {
         const fillUrl = `${FIGMA_API}/files/${fileKey}/images`;
@@ -743,12 +805,16 @@ app.get('/api/figma/auto-convert', async (req, res) => {
               const url = imageRefMap[imageRef];
               if (url) {
                 for (const nid of nodeIds) {
-                  images[nid] = url;
-                  matchCount++;
+                  // Only fill nodes that are still missing — never overwrite a URL the
+                  // render API already returned (render output is higher fidelity).
+                  if (!images[nid]) {
+                    images[nid] = url;
+                    matchCount++;
+                  }
                 }
               }
             }
-            console.log(`[Auto-Convert] Image Fill fallback matched ${matchCount} node-image pairs`);
+            console.log(`[Auto-Convert] Image Fill fallback filled ${matchCount} previously-missing node-image pairs`);
 
             // Log first few matches
             const firstEntries = Object.entries(images).slice(0, 5);
@@ -774,6 +840,255 @@ app.get('/api/figma/auto-convert', async (req, res) => {
   } catch (err) {
     console.error('Auto-convert error:', err);
     res.status(500).json({ error: `Auto-convert failed: ${err.message}` });
+  }
+});
+
+
+// ── Selective node conversion endpoint ──
+// Only fetches and exports images for user-selected nodes (instead of entire file)
+app.get('/api/figma/convert-nodes', async (req, res) => {
+  const token = getFigmaToken(req);
+  if (!token) return res.status(401).json({ error: 'Missing x-figma-token header.' });
+
+  const { fileKey, nodeIds } = req.query;
+  if (!fileKey) return res.status(400).json({ error: 'Missing fileKey parameter.' });
+  if (!nodeIds) return res.status(400).json({ error: 'Missing nodeIds parameter.' });
+
+  try {
+    // Normalize node IDs (replace - with :)
+    const ids = nodeIds.split(',').map(id => id.trim().replace(/-/g, ':'));
+    console.log(`[Convert-Nodes] Converting ${ids.length} selected nodes: ${ids.join(', ')}`);
+
+    // Step 1: Fetch full node data for selected nodes (with geometry)
+    const nodesUrl = buildUrl(`${FIGMA_API}/files/${fileKey}/nodes`, {
+      ids: ids.join(','),
+      depth: 10,
+      geometry: 'paths',
+    });
+
+    const nodesCacheKey = `convert-nodes:${nodesUrl}`;
+    let nodesData = await getCachedResponse(nodesCacheKey);
+    if (!nodesData) {
+      console.log(`[Convert-Nodes] Fetching node data from Figma API...`);
+      const nodesRes = await figmaFetch(nodesUrl, token);
+      if (handleFigmaError(nodesRes, res)) return;
+      nodesData = await nodesRes.json();
+      await setCachedResponse(nodesCacheKey, nodesData);
+    } else {
+      console.log(`[Convert-Nodes] Node data: CACHE HIT`);
+    }
+
+    // Step 2: Collect all exportable node IDs from the fetched nodes
+    const exportIds = [];
+
+    function isGraphicOnly(n) {
+      if (!n) return false;
+      // TEXT is considered graphic — Figma's render API renders it perfectly as an image
+      if (n.type === 'TEXT') return true;
+      if (n.children && n.children.length > 0) {
+        return n.children.every(child => isGraphicOnly(child));
+      }
+      const graphicTypes = ['RECTANGLE', 'ELLIPSE', 'LINE', 'VECTOR', 'STAR', 'REGULAR_POLYGON', 'BOOLEAN_OPERATION'];
+      return graphicTypes.includes(n.type);
+    }
+
+    function hasNestedInteractive(n) {
+      if (!n) return false;
+      const type = n.type || '';
+      const nameLower = (n.name || '').toLowerCase();
+      // Actual interactive element types (NOT TEXT — text is decorative in most Figma designs)
+      if (type === 'INPUT' || type === 'BUTTON') return true;
+      if (nameLower.includes('btn') || nameLower.includes('button') || 
+          nameLower.includes('close') || nameLower.includes('betall') || 
+          nameLower.includes('reselect') || nameLower.includes('按鈕') ||
+          nameLower.includes('arrow') || nameLower.includes('switch') ||
+          nameLower.includes('question') || nameLower.includes('result') ||
+          nameLower.includes('record') || nameLower.includes('注意事項') ||
+          nameLower.includes('說明') || nameLower.includes('ok') ||
+          nameLower.includes('confirm') || nameLower.includes('cancel') ||
+          nameLower.includes('投注') || nameLower.includes('選擇') ||
+          nameLower.includes('?') || nameLower.includes('關閉') ||
+          nameLower.includes('領取') || nameLower.includes('兌換') ||
+          nameLower.includes('tab') || nameLower.includes('nav') ||
+          nameLower.includes('menu') || nameLower.includes('link') ||
+          nameLower.includes('click') || nameLower.includes('tap') ||
+          nameLower.includes('返回') ||
+          nameLower.includes('確認') || nameLower.includes('確定') ||
+          nameLower.includes('取消') || nameLower.includes('送出') ||
+          nameLower.includes('開始') || nameLower.includes('遊戲') ||
+          nameLower.includes('play') || nameLower.includes('start') ||
+          nameLower.includes('go')) return true;
+      if (n.children && n.children.length > 0) {
+        return n.children.some(child => hasNestedInteractive(child));
+      }
+      return false;
+    }
+
+    function findExportableNodes(node, isParentGraphicOnly = false) {
+      if (!node) return;
+      
+      const hasImageFill = node.fills && node.fills.some(f => f.type === 'IMAGE');
+      const hasExportSettings = node.exportSettings && node.exportSettings.length > 0;
+      
+      const isGraphic = isGraphicOnly(node);
+      const hasInteractiveChildren = node.children && node.children.length > 0 && hasNestedInteractive(node);
+      const graphicOnly = isGraphic && !hasInteractiveChildren;
+      
+      if (hasImageFill || hasExportSettings || (graphicOnly && !isParentGraphicOnly)) {
+        if (!exportIds.includes(node.id)) {
+          exportIds.push(node.id);
+        }
+        if (graphicOnly) return;
+      }
+      
+      if (node.type === 'FRAME' && (!node.children || node.children.length > 0)) {
+        if (!exportIds.includes(node.id)) {
+          exportIds.push(node.id);
+        }
+      }
+      
+      if (node.children) {
+        for (const child of node.children) {
+          findExportableNodes(child, graphicOnly);
+        }
+      }
+    }
+
+    // Walk each selected node's document tree
+    for (const id of ids) {
+      const nodeWrapper = nodesData.nodes?.[id];
+      if (nodeWrapper?.document) {
+        exportIds.push(nodeWrapper.document.id);
+        findExportableNodes(nodeWrapper.document);
+      }
+    }
+
+    // Step 3: Batch export images
+    const uniqueIds = [...new Set(exportIds)];
+    console.log(`[Convert-Nodes] Total unique export IDs: ${uniqueIds.length}`);
+    let images = {};
+    let renderApiFailed = false;
+
+    if (uniqueIds.length > 0) {
+      console.log(`[Convert-Nodes] Exporting ${uniqueIds.length} images via render API...`);
+      await delay(500);
+
+      for (let i = 0; i < uniqueIds.length; i += 50) {
+        if (i > 0) await delay(1500);
+        const batch = uniqueIds.slice(i, i + 50);
+        try {
+          const imgUrl = buildUrl(`${FIGMA_API}/images/${fileKey}`, {
+            ids: batch.join(','),
+            format: 'png',
+            scale: 2,
+          });
+
+          const imgCacheKey = `convert-img:${imgUrl}`;
+          const IMG_CACHE_TTL = 10 * 60 * 1000;
+          let imgData = await getCachedResponse(imgCacheKey);
+          if (imgData) {
+            console.log(`[Convert-Nodes] Image batch ${i}: CACHE HIT`);
+            if (imgData.images) {
+              const validImages = Object.fromEntries(
+                Object.entries(imgData.images).filter(([k, v]) => v != null)
+              );
+              Object.assign(images, validImages);
+            }
+          } else {
+            console.log(`[Convert-Nodes] Image batch ${i}: calling render API for ${batch.length} nodes...`);
+            const imgRes = await figmaFetch(imgUrl, token);
+            if (imgRes.ok) {
+              imgData = await imgRes.json();
+              await setCachedResponse(imgCacheKey, imgData, IMG_CACHE_TTL);
+              if (imgData.images) {
+                const validImages = Object.fromEntries(
+                  Object.entries(imgData.images).filter(([k, v]) => v != null)
+                );
+                Object.assign(images, validImages);
+              }
+            } else if (imgRes.status === 429) {
+              console.warn(`[Convert-Nodes] Render API rate limited (429). Will try Image Fill API fallback.`);
+              renderApiFailed = true;
+              break;
+            } else {
+              console.warn(`[Convert-Nodes] Image batch ${i} returned status ${imgRes.status}`);
+            }
+          }
+        } catch (err) {
+          console.warn(`[Convert-Nodes] Image batch ${i} failed:`, err.message);
+        }
+      }
+    }
+
+    // Fallback: Image Fill API when render API is rate-limited
+    if (renderApiFailed) {
+      console.log(`[Convert-Nodes] === Using Image Fill API fallback ===`);
+      try {
+        const fillUrl = `${FIGMA_API}/files/${fileKey}/images`;
+        const fillCacheKey = `convert-fill-images:${fillUrl}`;
+        const FILL_CACHE_TTL = 30 * 60 * 1000;
+
+        let fillData = await getCachedResponse(fillCacheKey);
+        if (!fillData) {
+          const fillRes = await figmaFetch(fillUrl, token);
+          if (fillRes.ok) {
+            fillData = await fillRes.json();
+            await setCachedResponse(fillCacheKey, fillData, FILL_CACHE_TTL);
+          }
+        }
+
+        if (fillData?.meta?.images) {
+          const imageRefMap = fillData.meta.images;
+
+          function buildImageRefToNodeMap(node, map = {}) {
+            if (!node) return map;
+            if (node.fills && Array.isArray(node.fills)) {
+              for (const fill of node.fills) {
+                if (fill.type === 'IMAGE' && fill.imageRef) {
+                  if (!map[fill.imageRef]) map[fill.imageRef] = [];
+                  map[fill.imageRef].push(node.id);
+                }
+              }
+            }
+            if (node.children) {
+              for (const child of node.children) {
+                buildImageRefToNodeMap(child, map);
+              }
+            }
+            return map;
+          }
+
+          for (const id of ids) {
+            const sourceNode = nodesData.nodes?.[id]?.document;
+            if (sourceNode) {
+              const refToNodes = buildImageRefToNodeMap(sourceNode);
+              for (const [imageRef, nodeIdList] of Object.entries(refToNodes)) {
+                const url = imageRefMap[imageRef];
+                if (url) {
+                  for (const nid of nodeIdList) {
+                    if (!images[nid]) {
+                      images[nid] = url;
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      } catch (err) {
+        console.warn(`[Convert-Nodes] Image Fill API fallback failed:`, err.message);
+      }
+    }
+
+    console.log(`[Convert-Nodes] Done. ${Object.keys(images).length} images exported for ${ids.length} nodes.`);
+    res.json({
+      nodesData,
+      images,
+      exportedNodeCount: uniqueIds.length,
+    });
+  } catch (err) {
+    console.error('Convert-nodes error:', err);
+    res.status(500).json({ error: `Convert-nodes failed: ${err.message}` });
   }
 });
 

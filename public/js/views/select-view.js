@@ -47,6 +47,15 @@ export class SelectView {
         searchInput.focus();
       });
     }
+
+    // Dismiss preselect hint
+    const dismissBtn = document.getElementById('btn-dismiss-preselect');
+    if (dismissBtn) {
+      dismissBtn.addEventListener('click', () => {
+        const hint = document.getElementById('preselect-hint');
+        if (hint) hint.classList.add('hidden');
+      });
+    }
   }
 
   // ─── Populate ───
@@ -63,6 +72,72 @@ export class SelectView {
     }
 
     this._buildNodeTree(fileData.document);
+
+    // Show/hide the preselect hint
+    const hintEl = document.getElementById('preselect-hint');
+    if (hintEl) hintEl.classList.add('hidden');
+  }
+
+  // ─── Pre-select a node by ID (from URL node-id) ───
+
+  preselectNode(nodeId) {
+    if (!nodeId) return;
+    const normalizedId = nodeId.replace(/-/g, ':');
+    const container = document.getElementById('node-tree');
+    if (!container) return;
+
+    // Find the tree-item whose checkbox has data-node-id matching
+    const allCheckboxes = container.querySelectorAll('.node-checkbox');
+    let targetCheckbox = null;
+    for (const cb of allCheckboxes) {
+      if (cb.dataset.nodeId === normalizedId) {
+        targetCheckbox = cb;
+        break;
+      }
+    }
+
+    if (!targetCheckbox) {
+      console.warn(`[preselectNode] Node ${normalizedId} not found in tree`);
+      return;
+    }
+
+    // Expand all ancestor tree-items so the node is visible
+    let parentItem = targetCheckbox.closest('.tree-item');
+    const targetItem = parentItem;
+    while (parentItem) {
+      const parentChildren = parentItem.parentElement;
+      if (parentChildren && parentChildren.classList.contains('tree-children')) {
+        parentChildren.classList.remove('collapsed');
+        const chevron = parentChildren.previousElementSibling?.querySelector('.tree-chevron');
+        if (chevron) chevron.classList.add('expanded');
+      }
+      parentItem = parentChildren?.closest('.tree-item');
+    }
+
+    // Check the checkbox and trigger cascade to children
+    targetCheckbox.checked = true;
+    targetCheckbox.dispatchEvent(new Event('change', { bubbles: true }));
+
+    // Scroll into view and highlight
+    requestAnimationFrame(() => {
+      const row = targetCheckbox.closest('.tree-row');
+      if (row) {
+        row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        row.classList.add('preselected-highlight');
+        setTimeout(() => row.classList.remove('preselected-highlight'), 3000);
+      }
+    });
+
+    // Show hint banner
+    const hintEl = document.getElementById('preselect-hint');
+    if (hintEl) {
+      hintEl.classList.remove('hidden');
+      const nameEl = hintEl.querySelector('.preselect-node-name');
+      if (nameEl) {
+        const nameSpan = targetCheckbox.closest('.tree-row')?.querySelector('.tree-name');
+        nameEl.textContent = nameSpan?.textContent || normalizedId;
+      }
+    }
   }
 
   // ─── Tree Building ───
@@ -427,6 +502,9 @@ export class SelectView {
 
     const spinner = document.getElementById('convert-spinner');
     spinner.classList.remove('hidden');
+    const convertBtn = document.getElementById('btn-start-convert');
+    const convertBtnText = convertBtn?.querySelector('.btn-text') || convertBtn;
+    if (convertBtnText) convertBtnText.textContent = '轉換中...';
     this.app.setProgress(10);
 
     try {
@@ -435,12 +513,44 @@ export class SelectView {
         return await this.handleLocalConvert(nodeIds, spinner);
       }
 
-      this.app.setProgress(30);
-      const nodesData = await this.figmaApi.getNodes(this.app.state.fileKey, nodeIds, 10);
+      // ── Use /api/figma/convert-nodes: only fetch & export selected nodes ──
+      this.app.setProgress(20);
+      const token = this.figmaApi.getToken();
+
+      let convertRes;
+      const maxRetries = 3;
+      for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        convertRes = await fetch(
+          `/api/figma/convert-nodes?fileKey=${encodeURIComponent(this.app.state.fileKey)}&nodeIds=${encodeURIComponent(nodeIds.join(','))}`,
+          { headers: { 'X-Figma-Token': token } }
+        );
+
+        if (convertRes.status === 429) {
+          const errData = await convertRes.json().catch(() => ({}));
+          if (errData.canRetry === false) {
+            throw new Error(errData.error || '您的 Figma Token 已被官方限制呼叫，請更換 Token 或使用地端本地模式。');
+          }
+          if (attempt < maxRetries) {
+            const waitSec = errData.retryAfter || 30;
+            this.app.toast(`Figma API 限流中，${waitSec} 秒後自動重試 (${attempt + 1}/${maxRetries})`, 'warning', waitSec * 1000);
+            await new Promise(r => setTimeout(r, waitSec * 1000));
+            continue;
+          }
+        }
+        break;
+      }
+
+      if (!convertRes.ok) {
+        const errData = await convertRes.json().catch(() => ({}));
+        throw new Error(errData.error || `API 錯誤: ${convertRes.status}`);
+      }
+
+      const convertData = await convertRes.json();
       this.app.setProgress(50);
 
+      // Parse the returned node documents
       this.nodeParser.reset();
-      const nodeEntries = Object.entries(nodesData.nodes || {});
+      const nodeEntries = Object.entries(convertData.nodesData?.nodes || {});
       const allParsed = [];
 
       for (const [id, nodeObj] of nodeEntries) {
@@ -478,57 +588,112 @@ export class SelectView {
 
       firstTree._colorSystem = this.nodeParser.getColorSystem();
       firstTree._fontSystem = this.nodeParser.getFontSystem();
+      this.app.setProgress(60);
 
-      const imageNodeIds = this.nodeParser.getImageNodeIds();
-      
-      // Also export the entire root frame and all top-level screen frames for visual fidelity and overlay comparison
-      const allIdsToExport = [...imageNodeIds];
-      if (firstTree.id && !allIdsToExport.includes(firstTree.id)) {
-        allIdsToExport.push(firstTree.id);
-      }
-      if (firstTree && firstTree.children) {
-        firstTree.children.forEach(child => {
-          if (child.id && !allIdsToExport.includes(child.id)) {
-            allIdsToExport.push(child.id);
+      // A single selected CANVAS/DOCUMENT (a whole Figma page) carries no bounds
+      // of its own — Figma only reports absoluteBoundingBox on frames/shapes, not
+      // on page/canvas nodes. Without bounds the root never gets a size, the
+      // device preset stays at the default 1280×720, and the iframe clips the
+      // (much taller) page → the preview is cut off ("介面被切除"). It also leaves
+      // screenGeometry.rootBounds null, breaking per-screen focus. Derive bounds
+      // from the child frames so the whole pipeline (absolute positioning, device
+      // preset, screen geometry) sees the real page size.
+      if (!firstTree.bounds && Array.isArray(firstTree.children) && firstTree.children.length) {
+        const childBoxes = firstTree.children
+          .map(c => c.originalNode || (c.bounds ? { absoluteBoundingBox: c.bounds } : null))
+          .filter(Boolean);
+        if (childBoxes.length) {
+          const derived = this.app._calculatePageBounds(childBoxes);
+          firstTree.bounds = derived;
+          if (firstTree.originalNode && !firstTree.originalNode.absoluteBoundingBox) {
+            firstTree.originalNode.absoluteBoundingBox = derived;
           }
-        });
+        }
       }
 
-      if (allIdsToExport.length) {
-        try {
-          const imgData = await this.figmaApi.getImages(this.app.state.fileKey, allIdsToExport, 'png', 2);
-          const imageUrls = imgData.images || {};
-          firstTree._imageUrls = imageUrls;
-          // Apply image URLs to child nodes with image fills
-          this.app._applyImageUrls(firstTree, imageUrls);
-          
-          // Populate screen image cache
-          // Reset screen image cache for the new conversion
-          this.app.state.screenImages = {};
-          if (firstTree && firstTree.children) {
-            firstTree.children.forEach(child => {
-              if (imageUrls[child.id]) {
-                this.app.state.screenImages[child.name] = this.figmaApi.getImageProxyUrl(imageUrls[child.id]);
+      // PER-SCREEN FLATTEN needs each top-level screen to have its OWN Figma render
+      // (a 1400×788 frame render = exactly what Figma shows, popups clipped and all).
+      // convert-nodes only exports nodes that carry image fills / export settings, so
+      // many screen frames have no own render. Fetch a flat render for every top-level
+      // screen whose own id is missing, and merge it BEFORE _applyImageUrls so the
+      // flatten engine paints each screen faithfully (no blank popups, no 跑版).
+      if ((firstTree.type === 'CANVAS' || firstTree.type === 'DOCUMENT') &&
+          Array.isArray(firstTree.children) && firstTree.children.length) {
+        convertData.images = convertData.images || {};
+        const missingIds = firstTree.children
+          .filter(c => c.id && c.visible !== false && !convertData.images[c.id])
+          .map(c => c.id);
+        if (missingIds.length) {
+          try {
+            const res = await this.figmaApi.getImages(this.app.state.fileKey, missingIds, 'png', 2);
+            if (res && res.images) {
+              let added = 0;
+              for (const [id, url] of Object.entries(res.images)) {
+                if (url) { convertData.images[id] = url; added++; }
               }
-            });
+              console.log(`[Convert] fetched ${added} per-screen flatten renders`);
+            }
+          } catch (err) {
+            console.warn('[Convert] failed to fetch screen renders:', err.message);
           }
-          
-          // Apply root frame render as background for visual fidelity
-          if (imageUrls[firstTree.id]) {
-            const rootImgUrl = this.figmaApi.getImageProxyUrl(imageUrls[firstTree.id]);
-            firstTree.styles['background-image'] = `url('${rootImgUrl}')`;
-            firstTree.styles['background-size'] = 'contain';
-            firstTree.styles['background-position'] = 'center';
-            firstTree.styles['background-repeat'] = 'no-repeat';
+          // Retry at scale 1 for any screen still missing — a tall popup (歷史紀錄 /
+          // 快速儲值 …) exceeds Figma's image-size limit at 2× and returns null; at
+          // 1× it usually fits. This stops their live text leaking as a black strip.
+          const stillMissing = firstTree.children
+            .filter(c => c.id && c.visible !== false && !convertData.images[c.id])
+            .map(c => c.id);
+          if (stillMissing.length) {
+            try {
+              const res1 = await this.figmaApi.getImages(this.app.state.fileKey, stillMissing, 'png', 1);
+              if (res1 && res1.images) {
+                let added1 = 0;
+                for (const [id, url] of Object.entries(res1.images)) {
+                  if (url) { convertData.images[id] = url; added1++; }
+                }
+                console.log(`[Convert] fetched ${added1} screen renders at scale 1 (tall screens)`);
+              }
+            } catch (err) {
+              console.warn('[Convert] scale-1 retry failed:', err.message);
+            }
           }
-        } catch { /* skip */ }
+        }
+      }
+
+      // Apply image URLs from the convert-nodes response
+      if (convertData.images) {
+        const imgCount = Object.keys(convertData.images).length;
+        console.log(`[Convert] convertData.images has ${imgCount} entries`);
+        firstTree._imageUrls = convertData.images;
+        this.app._applyImageUrls(firstTree, convertData.images);
+
+        // Populate screen image cache
+        this.app.state.screenImages = {};
+        this.app.state.screenNodes = {};
+        if (firstTree && firstTree.children) {
+          firstTree.children.forEach(child => {
+            if (convertData.images[child.id]) {
+              this.app.state.screenImages[child.name] = this.figmaApi.getImageProxyUrl(convertData.images[child.id]);
+            }
+          });
+        }
+
+        // Apply root frame render as background ONLY for a true atomic root. In slice
+        // mode a single-screen root is a layout container (its parts are sliced), so
+        // re-flattening it would bury every editable object under one screenshot.
+        if (convertData.images[firstTree.id] && firstTree.type !== 'CANVAS' && firstTree.type !== 'DOCUMENT' && !firstTree._layoutContainer && !firstTree._flattened) {
+          const rootImgUrl = this.figmaApi.getImageProxyUrl(convertData.images[firstTree.id]);
+          firstTree.styles['background-image'] = `url('${rootImgUrl}')`;
+          firstTree.styles['background-size'] = '100% 100%';
+          firstTree.styles['background-position'] = 'top left';
+          firstTree.styles['background-repeat'] = 'no-repeat';
+        }
       }
 
       // Apply absolute positioning for Figma nodes
       this.app._applyAbsolutePositions(firstTree, firstTree.bounds);
 
       this.app.state.parsedTree = firstTree;
-      this.app.setProgress(70);
+      this.app.setProgress(75);
 
       const options = this.app._getPromptOptions();
       const code = this.codeGenerator.generate(firstTree, options);
@@ -545,18 +710,45 @@ export class SelectView {
       this.app._loadEditorView(code, firstTree);
       this.app._loadPromptView(prompt);
 
+      // Populate screen selector with the selected frames
+      this.app._populateScreenSelector(firstTree);
+
       // Show at zoom-to-fit initially when conversion/slicing is done
       const zoomPercent = this.app.visualEditor.fitToScreen();
       const zoomLabel = document.getElementById('zoom-level');
       if (zoomLabel && zoomPercent) zoomLabel.textContent = `${zoomPercent}%`;
 
-      this.app.toast('轉換完成！', 'success');
+      const imgCount = convertData.images ? Object.keys(convertData.images).length : 0;
+      this.app.toast(`✨ 轉換完成！${nodeIds.length} 個節點 — ${imgCount} 張圖片`, 'success', 5000);
+
+      // Jump to editor
       setTimeout(() => this.app.showView('view-editor'), 400);
+
+      // Set device preset from bounds
+      if (firstTree.bounds) {
+        const customPreset = {
+          name: 'Figma 設計稿',
+          width: Math.round(firstTree.bounds.width),
+          height: Math.round(firstTree.bounds.height),
+        };
+        this.app.DEVICE_PRESETS.figma = customPreset;
+        setTimeout(() => {
+          this.app.visualEditor.setDevicePreset(customPreset);
+          document.querySelectorAll('.device-btn').forEach(b => b.classList.remove('active'));
+          requestAnimationFrame(() => {
+            this.app.visualEditor.fitToScreen();
+          });
+        }, 800);
+      } else {
+        // Fallback: fit to screen
+        this.app.visualEditor.fitToScreen();
+      }
     } catch (err) {
       this.app.toast(`轉換失敗: ${err.message}`, 'error');
       this.app.setProgress(0, false);
     } finally {
       spinner.classList.add('hidden');
+      if (convertBtnText) convertBtnText.textContent = '開始轉換';
     }
   }
 

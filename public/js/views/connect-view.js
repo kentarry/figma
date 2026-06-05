@@ -124,7 +124,7 @@ export class ConnectView {
     if (parsed && parsed.nodeId) {
       nodeIdEl.textContent = parsed.nodeId;
       hintEl.classList.remove('hidden');
-      if (btnText) btnText.textContent = '⚡ 一鍵切版';
+      if (btnText) btnText.textContent = '⚡ 連接並選取節點';
       lucide.createIcons({ nodes: [hintEl] });
     } else {
       hintEl.classList.add('hidden');
@@ -206,6 +206,9 @@ export class ConnectView {
     }
 
     this.app.state.fileKey = parsed.fileKey;
+    // Store the detected nodeId so SelectView can pre-select it
+    this.app.state.detectedNodeId = parsed.nodeId ? parsed.nodeId.replace(/-/g, ':') : null;
+
     const spinner = document.getElementById('connect-spinner');
     const btnText = document.querySelector('#btn-connect .btn-text');
     const stepsContainer = document.getElementById('status-steps');
@@ -225,249 +228,8 @@ export class ConnectView {
       return step;
     };
 
-    // ── ONE-CLICK AUTO-CONVERT: when URL has node-id ──
-    if (parsed.nodeId) {
-      btnText.textContent = '一鍵切版中...';
-      try {
-        await this.app.loadLocalImagesList();
-        this.app.setProgress(5);
-        const step1 = addStep('驗證 Token...');
-        await new Promise(r => setTimeout(r, 200));
-        step1.className = 'status-step success';
-
-        this.app.setProgress(15);
-        const step2 = addStep(`讀取設計稿 (${parsed.nodeId})...`);
-        
-        // Call the auto-convert endpoint (with auto-retry on rate limit)
-        let autoRes;
-        const maxRetries = 3;
-        for (let attempt = 0; attempt <= maxRetries; attempt++) {
-          autoRes = await fetch(
-            `/api/figma/auto-convert?fileKey=${encodeURIComponent(parsed.fileKey)}&nodeId=${encodeURIComponent(parsed.nodeId)}`,
-            { headers: { 'X-Figma-Token': token } }
-          );
-
-          if (autoRes.status === 429) {
-            const errData = await autoRes.json().catch(() => ({}));
-            if (errData.canRetry === false) {
-              // Paywall or extreme limit - throw error immediately without retrying
-              throw new Error(errData.error || '您的 Figma Token 已被官方限制呼叫，請更換 Token 或使用地端本地模式。');
-            }
-            
-            if (attempt < maxRetries) {
-              const waitSec = errData.retryAfter || 30;
-              step2.querySelector('.step-text').textContent = `Figma API 限流，等待重試...`;
-              step2.className = 'status-step loading';
-
-              // Live countdown
-              for (let s = waitSec; s > 0; s--) {
-                step2.querySelector('.step-text').textContent = `Figma API 限流中，${s} 秒後自動重試 (${attempt + 1}/${maxRetries})`;
-                await new Promise(r => setTimeout(r, 1000));
-              }
-              step2.querySelector('.step-text').textContent = `重試讀取設計稿...`;
-              continue;
-            }
-          }
-          break;
-        }
-        
-        if (!autoRes.ok) {
-          const errData = await autoRes.json().catch(() => ({}));
-          throw new Error(errData.error || `API 錯誤: ${autoRes.status}`);
-        }
-        
-        const autoData = await autoRes.json();
-        const scope = autoData.scope || 'node';
-        step2.className = 'status-step success';
-        this.app.setProgress(40);
-
-        const step3 = addStep(scope === 'page' ? '解析整頁設計結構...' : '解析節點結構...');
-        
-        let targetDoc;
-        let rootName;
-        
-        if (scope === 'node') {
-          // Single frame mode: use the specific node
-          const normalizedId = parsed.nodeId.replace(/-/g, ':');
-          const targetNodeWrapper = autoData.nodeData?.nodes?.[normalizedId];
-          targetDoc = targetNodeWrapper?.document;
-          if (!targetDoc) {
-            throw new Error(`找不到節點 ${parsed.nodeId}，請確認連結是否正確`);
-          }
-          rootName = targetDoc.name;
-        } else {
-          // Page mode: find the primary frame (largest FRAME on the first page)
-          const pages = autoData.nodeData?.document?.children || [];
-          if (pages.length === 0) {
-            throw new Error('Figma 檔案沒有頁面');
-          }
-          
-          const firstPage = pages[0];
-          const pageChildren = firstPage.children || [];
-          
-          // Find the largest FRAME/SECTION by area as the primary design
-          let primaryFrame = null;
-          let maxArea = 0;
-          for (const child of pageChildren) {
-            if ((child.type === 'FRAME' || child.type === 'SECTION' || child.type === 'COMPONENT_SET') && child.absoluteBoundingBox) {
-              const area = (child.absoluteBoundingBox.width || 0) * (child.absoluteBoundingBox.height || 0);
-              if (area > maxArea) {
-                maxArea = area;
-                primaryFrame = child;
-              }
-            }
-          }
-          
-          if (primaryFrame) {
-            // Use the primary frame as the root, but wrap all page children into it
-            targetDoc = {
-              ...primaryFrame,
-              name: firstPage.name || primaryFrame.name,
-              _pageChildren: pageChildren, // Keep reference to all page children
-            };
-            rootName = `${firstPage.name} (${pageChildren.length} 個元素)`;
-          } else {
-            // No FRAME found, use the first page as a virtual container
-            targetDoc = {
-              id: firstPage.id,
-              name: firstPage.name || 'Page 1',
-              type: 'FRAME',
-              children: pageChildren,
-              absoluteBoundingBox: this.app._calculatePageBounds(pageChildren),
-            };
-            rootName = firstPage.name || 'Page 1';
-          }
-        }
-
-        // Store file data for the select view
-        this.app.state.fileData = {
-          name: autoData.fileInfo?.name || '未命名',
-          lastModified: autoData.fileInfo?.lastModified,
-          version: autoData.fileInfo?.version,
-          thumbnailUrl: autoData.fileInfo?.thumbnailUrl,
-          document: autoData.nodeData?.document || { id: '0:0', name: 'Document', type: 'DOCUMENT', children: [] },
-        };
-
-        // Parse the Figma node tree into our internal format
-        this.nodeParser.reset();
-        const parsedTree = this.nodeParser.parse(targetDoc);
-        
-        if (!parsedTree) {
-          throw new Error('無法解析節點結構');
-        }
-
-        parsedTree._colorSystem = this.nodeParser.getColorSystem();
-        parsedTree._fontSystem = this.nodeParser.getFontSystem();
-
-        step3.className = 'status-step success';
-        this.app.setProgress(55);
-
-        const step4 = addStep(`套用 ${autoData.exportedNodeCount || 0} 個圖片素材...`);
-        
-        // Apply image URLs from the auto-convert response
-        if (autoData.images) {
-          const imgCount = Object.keys(autoData.images).length;
-          console.log(`[Auto-Convert Client] autoData.images has ${imgCount} entries. First 5 keys:`, Object.keys(autoData.images).slice(0, 5));
-          parsedTree._imageUrls = autoData.images;
-          this.app._applyImageUrls(parsedTree, autoData.images);
-          
-          // Populate screen image cache from autoData.images
-          // Reset screen image cache for the new project
-          this.app.state.screenImages = {};
-          this.app.state.screenNodes = {};
-          if (parsedTree && parsedTree.children) {
-            parsedTree.children.forEach(child => {
-              if (autoData.images[child.id]) {
-                this.app.state.screenImages[child.name] = this.figmaApi.getImageProxyUrl(autoData.images[child.id]);
-              }
-            });
-          }
-          
-          // Apply root frame render as background
-          if (autoData.images[targetDoc.id]) {
-            const rootImgUrl = this.figmaApi.getImageProxyUrl(autoData.images[targetDoc.id]);
-            parsedTree.styles['background-image'] = `url('${rootImgUrl}')`;
-            parsedTree.styles['background-size'] = '100% 100%';
-            parsedTree.styles['background-position'] = 'top left';
-            parsedTree.styles['background-repeat'] = 'no-repeat';
-          }
-        }
-
-        // Apply absolute positioning
-        this.app._applyAbsolutePositions(parsedTree, parsedTree.bounds);
-        step4.className = 'status-step success';
-        this.app.setProgress(70);
-
-        this.app.state.parsedTree = parsedTree;
-
-        const step5 = addStep('產生 HTML/CSS...');
-        const options = this.app._getPromptOptions();
-        const code = this.codeGenerator.generate(parsedTree, options);
-        this.app.state.generatedCode = code;
-        this.app.setProgress(85);
-
-        const prompt = this.promptBuilder.build(parsedTree, options);
-        this.app.state.generatedPrompt = prompt;
-        step5.className = 'status-step success';
-        this.app.setProgress(100);
-
-        this.app._updateConnectionStatus(true);
-        this.app.enableNav('view-select');
-        this.app.enableNav('view-editor');
-        this.app.enableNav('view-prompt');
-
-        // Populate select view (for reference)
-        this.app._populateSelectView(this.app.state.fileData);
-
-        // Load editor
-        this.app._loadEditorView(code, parsedTree);
-        this.app._loadPromptView(prompt);
-
-        // Populate screen selector with detected screens
-        this.app._populateScreenSelector(parsedTree);
-
-        const imgCount = autoData.images ? Object.keys(autoData.images).length : 0;
-        this.app.toast(`✨ 一鍵切版完成！${rootName} — ${imgCount} 張圖片。可點擊「選擇節點」瀏覽完整結構`, 'success', 6000);
-        
-        // Jump directly to editor FIRST (so the view is visible for fitToScreen)
-        setTimeout(() => this.app.showView('view-editor'), 600);
-
-        // THEN set device preset and fit to screen AFTER the view is confirmed visible
-        if (parsedTree.bounds) {
-          const customPreset = {
-            name: `Figma 設計稿`,
-            width: Math.round(parsedTree.bounds.width),
-            height: Math.round(parsedTree.bounds.height),
-          };
-          this.app.DEVICE_PRESETS.figma = customPreset;
-          // Wait for view to be visible (600ms) + DOM layout time (400ms)
-          setTimeout(() => {
-            this.app.visualEditor.setDevicePreset(customPreset);
-            document.querySelectorAll('.device-btn').forEach(b => b.classList.remove('active'));
-             // Set zoom to fit screen initially as requested by the user
-             requestAnimationFrame(() => {
-               const zoomPercent = this.app.visualEditor.fitToScreen();
-               const zoomLabel = document.getElementById('zoom-level');
-               if (zoomLabel && zoomPercent) zoomLabel.textContent = `${zoomPercent}%`;
-             });
-          }, 1200);
-        }
-
-      } catch (err) {
-        addStep(`錯誤: ${err.message}`, 'error');
-        this.app.setProgress(0, false);
-        this.app.toast(`一鍵切版失敗: ${err.message}`, 'error');
-        this.app._updateConnectionStatus(false);
-      } finally {
-        spinner.classList.add('hidden');
-        btnText.textContent = '連接 Figma';
-        document.getElementById('btn-connect').disabled = false;
-      }
-      return;
-    }
-
-    // ── STANDARD FLOW: no node-id, go through node selection ──
-    btnText.textContent = '連接中...';
+    // ── UNIFIED FLOW: always fetch file structure first, then go to select view ──
+    btnText.textContent = '讀取中...';
     try {
       this.app.setProgress(10);
       const step1 = addStep('驗證 Token...');
@@ -477,7 +239,7 @@ export class ConnectView {
       this.app.setProgress(30);
 
       const step2 = addStep('讀取檔案結構...');
-      const fileData = await this.figmaApi.getFile(parsed.fileKey, { depth: 6 });
+      const fileData = await this.figmaApi.getFile(parsed.fileKey, { depth: 4 });
       this.app.state.fileData = fileData;
       step2.className = 'status-step success';
       this.app.setProgress(70);
@@ -490,7 +252,14 @@ export class ConnectView {
       this.app._updateConnectionStatus(true);
       this.app.enableNav('view-select');
       this.app._populateSelectView(fileData);
-      this.app.toast('成功連接 Figma 檔案！', 'success');
+
+      // If a nodeId was detected in the URL, pre-select it in the tree
+      if (this.app.state.detectedNodeId) {
+        this.app.selectView.preselectNode(this.app.state.detectedNodeId);
+        this.app.toast('成功連接！已自動選取 URL 中指定的節點，您可以調整後按「開始轉換」', 'success', 5000);
+      } else {
+        this.app.toast('成功連接 Figma 檔案！請選擇要切版的節點', 'success');
+      }
 
       setTimeout(() => this.app.showView('view-select'), 500);
     } catch (err) {
@@ -505,3 +274,4 @@ export class ConnectView {
     }
   }
 }
+
