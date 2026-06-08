@@ -48,6 +48,7 @@
     - 修法：[code-generator.js](public/js/code-generator.js) 產 `<img>`（且有 `node.imageUrl`）時，從 class CSS 移除 `background-image`/`background`/`background-size`/`background-position`/`background-repeat`；`src` 為唯一來源。非 img（按鈕/div）保留背景。
     - 已驗證（重轉後）：205 個 `<img>` 中 **0 個**還帶背景（原本 100% 都有）、**0 個**變成 placeholder（沒畫面被清空）、沒有任何圖片 id 被 2 個以上元素重複渲染。
     - ⚠️ 環境限制：preview_screenshot 在這些大量 figma 圖的頁面會逾時，無法截圖，故以 DOM/CSS 結構驗證（本案足以確認，因重影就是 `<img src=X>`＋`background:url(X)` 同元素，現已測得 0）。
+  - ✅ 後續修正（`a5f7bb2`）：上面移除 `<img>` 背景後，`visual-editor.js _hideImagePlaceholders()` 第 3 段把切圖 `<img>` 當成空 placeholder 隱藏了（它只檢查「有沒有背景圖／有沒有 img 子元素」，沒考慮元素**本身就是有效 `<img src>`**），導致左側「最大獎」面板＋「000000」計數器消失。修法：該元素若本身是帶真實 src 的 `<img>` 就保留。已驗證重轉後：0/205 img 帶背景、img_left_bg 17/17＋img_prize_display 8/8＋計數器都可見且圖片載入成功。
   - 附帶修正（`bd2c39d`）：`interactive-runtime.js` 開彈窗時主畫面沒隱藏，導致兩張整螢幕同時 active（`openPopup→closeAll` 只關其他彈窗）。已改成開彈窗 `hideMains()`、關閉 `showMain()`。這是另一個合理修正，但**不是**重影主因。
 - ⚠️ 待辦（移除本地模式的殘留）：`public/js/visual-editor.js` 仍在編輯器預覽 iframe 注入 3 個 `/ingame-assets/style/css/*.css`（master_v2/style/game_view），以及 betpage 國旗圖 `/ingame-assets/images/...`。這些屬於 **world-cup demo 外掛**（`public/js/plugins/demos/world-cup/`）的專案專屬主題，不是本地模式；`/ingame-assets` 路由已刪故會 404（不影響核心轉換，但每次預覽多 3 個 404）。要徹底清除需動到 world-cup 外掛，屬另一個決定。
 - 待辦/可選：
