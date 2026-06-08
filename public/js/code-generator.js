@@ -108,8 +108,7 @@ export class CodeGenerator {
       // slightly different scale/position than the <img> content. The two copies
       // overlap with an offset → the ghosted/duplicated text seen on every image.
       // Drop the background paint for <img>; the src is the single source of truth.
-      // Guarded on node.imageUrl so an <img> that has no real src (placeholder)
-      // keeps its background as the only visual.
+      // Guarded on node.imageUrl so an <img> without a real src keeps its bg.
       ruleStyles = { ...node.styles };
       delete ruleStyles['background-image'];
       delete ruleStyles['background'];

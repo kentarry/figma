@@ -866,6 +866,15 @@ $(document).ready(function() {
       const figmaName = (el.getAttribute('data-figma-name') || '').toLowerCase();
       if (!figmaName.includes('image') && !figmaName.includes('img') && !figmaName.includes('圖片')) return;
 
+      // If the element IS itself a valid <img> with a real src, it is the slice —
+      // not an empty placeholder — so keep it. (Slice <img>s no longer carry a
+      // duplicate background-image, so the bg check below would otherwise hide
+      // them and blank real assets like img_left_bg / img_prize_display.)
+      if (el.tagName === 'IMG') {
+        const s = (el.getAttribute('src') || '').trim();
+        if (s && s !== 'undefined' && s !== 'null' && s !== '#' && !s.startsWith('data:image/gif')) return;
+      }
+
       // Check if it has a valid background-image
       const computed = iframeDoc.defaultView.getComputedStyle(el);
       const bgImg = el.style.backgroundImage || computed.backgroundImage;
