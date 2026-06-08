@@ -43,10 +43,12 @@
   - 刪除清單：`ingame/` 資料夾（52MB）、`ingame-routes.js`（含 `/api/local/*`、`/ingame-assets` static、`/Action` fallback）、server.js 的 mount 與 `csrfProtection`、`isLocalMode`/`localImagesMap`/`localFiles`/`activeFilePath` 相關前端碼、`loadLocalImagesList`/`handleLocalDemo`/`handleLocalConvert`/`_saveToServer`/`_ensureBackup`/`_restoreFromBackup`、連接頁「使用本地設計稿」按鈕、工具列「還原檔案」鈕、編輯器多檔切換器。
   - 行為改變：編輯器「立即儲存」與 Ctrl+S 現在 = 匯出 ZIP（Figma 模式無地端檔可寫）。
   - 已實機驗證 Figma 全流程：填入測試 Token+檔案連結 → 連接成功 → 選節點 `14154:1795` → 轉換（呼叫 `/api/figma/convert-nodes`、大量 image-proxy）→ 進編輯器，產出 104KB HTML、無 console error。
-- ✅ 已修 bug：匯出/互動預覽彈窗「重複文字/重影」（2026-06-08，commit `bd2c39d`）。
-  - 原因：每個 Figma `popup__main__*` frame 是「整螢幕」設計（含遊戲背景＋000000 計數器＋彈窗）。`interactive-runtime.js` 把它當彈窗疊在**仍可見的主畫面**上，`openPopup()→closeAll()` 只關其他彈窗、不關主畫面 → 兩張整螢幕精準重疊，共用元素（計數器/背景/文字）各畫兩次 → 重影。
-  - 修法：開彈窗時 `hideMains()` 隱藏主畫面（彈窗 frame 本身已含整張背景），關閉時 `showMain()` 還原；close/confirm/點背景都改走 `closePopup()`。已用互動預覽驗證：開彈窗只剩 `popup__main__change` active、關閉只剩 `首頁` active，任何時刻只有一張畫面 active。
-  - 註：切版/編輯器本身沒問題（切片 PNG 都是乾淨單份），純粹是 runtime 疊層。
+- ✅ 已修 bug：彈窗「重複文字/重影」（2026-06-08）。**真正主因是 commit `902dd46`**。
+  - ★ 真正原因（`902dd46`）：每個切圖 `<img>` 同時被畫兩次——`app.js _applyImageUrls` 對同一節點**同時設了 `node.imageUrl`（→`<img src>`）和 `node.styles['background-image']`（同一張切片）**。code-generator 產出 `<img src=切片>` 時，class CSS 仍帶 `background-image:url(同一切片)` + `background-size:cover` 置中 → 同一張圖被畫兩次（`<img>` 內容一份、CSS 背景一份），兩者縮放/位置略不同 → 偏移重影。因為**每張切圖都這樣**，所以「每張圖片都有此情況」。
+    - 修法：[code-generator.js](public/js/code-generator.js) 產 `<img>`（且有 `node.imageUrl`）時，從 class CSS 移除 `background-image`/`background`/`background-size`/`background-position`/`background-repeat`；`src` 為唯一來源。非 img（按鈕/div）保留背景。
+    - 已驗證（重轉後）：205 個 `<img>` 中 **0 個**還帶背景（原本 100% 都有）、**0 個**變成 placeholder（沒畫面被清空）、沒有任何圖片 id 被 2 個以上元素重複渲染。
+    - ⚠️ 環境限制：preview_screenshot 在這些大量 figma 圖的頁面會逾時，無法截圖，故以 DOM/CSS 結構驗證（本案足以確認，因重影就是 `<img src=X>`＋`background:url(X)` 同元素，現已測得 0）。
+  - 附帶修正（`bd2c39d`）：`interactive-runtime.js` 開彈窗時主畫面沒隱藏，導致兩張整螢幕同時 active（`openPopup→closeAll` 只關其他彈窗）。已改成開彈窗 `hideMains()`、關閉 `showMain()`。這是另一個合理修正，但**不是**重影主因。
 - ⚠️ 待辦（移除本地模式的殘留）：`public/js/visual-editor.js` 仍在編輯器預覽 iframe 注入 3 個 `/ingame-assets/style/css/*.css`（master_v2/style/game_view），以及 betpage 國旗圖 `/ingame-assets/images/...`。這些屬於 **world-cup demo 外掛**（`public/js/plugins/demos/world-cup/`）的專案專屬主題，不是本地模式；`/ingame-assets` 路由已刪故會 404（不影響核心轉換，但每次預覽多 3 個 404）。要徹底清除需動到 world-cup 外掛，屬另一個決定。
 - 待辦/可選：
   1. 「容器縮放時子切圖不等比縮放」——切片模式本質限制，若要可考慮 transform 縮放容器。
