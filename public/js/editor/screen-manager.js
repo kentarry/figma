@@ -667,6 +667,14 @@ export class ScreenManager {
       // high z-index here is harmless on non-popup screens.
       if (fnameLower.includes('popup--bg')) {
         el.style.zIndex = '200';
+        // Figma renders these popups over the BRIGHT game (the dialog fills most
+        // of the frame; the game shows at the margins). The figma source carries a
+        // 0.8 black fill on this overlay, but the comp doesn't darken to black —
+        // and at z:200 over the game that fill blacks out every margin around a
+        // smaller dialog. Make the wrapper transparent so the game shows behind,
+        // matching the figma render. The dialog (its child) still paints on top.
+        el.style.backgroundColor = 'transparent';
+        el.style.background = 'transparent';
       }
 
       // Small elements (likely buttons/icons) that aren't decorative get pointer-events auto
