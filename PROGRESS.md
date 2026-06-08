@@ -32,13 +32,22 @@
 - **編輯器**（`visual-editor.js`）：瀏覽模式 generic 按鈕→彈窗導覽（`_resolvePopupNav`/`_navByButtonName` + `_attachDirectHandlers` 非 worldcup 分支）；`setZoom` 改用 CSS `zoom`（清晰）；編輯模式畫面不裁切（`body.editor-edit-mode [data-screen]{overflow:visible}`）；**按住即拖曳**（任何物件含按鈕，5px 門檻；尚未提交，見下）。
 - **server.js**：`PORT = process.env.PORT || 3000`。
 
-## 4. 尚未提交 / 待辦
-- ⚠️ `public/js/visual-editor.js` 的「按住即拖曳」改寫**尚未 git commit**。請先 commit（見第 5 節），否則切換分支會遺失。
+## 4. 已提交 / 待辦
+- ✅ `public/js/visual-editor.js` 的「按住即拖曳」改寫**已 commit**（`3f72031`，2026-06-08）。
+  - 已實機驗證（本地 demo 編輯器，合成滑鼠事件）：
+    - 按鈕 `btn_tip` 按住移動 >5px → 即選取並拖曳 25px（修正前按鈕完全不可拖）。
+    - <5px 抖動的純點擊 → 只選取、不誤移（5px 門檻有效）。
+    - input 欄位按下 → 不武裝拖曳、保留打字；仍可選取。
+- ⚠️ 已知 bug（待修）：本地模式「**全部選取**」後按「開始轉換」會失敗（toast「無法解析」）。
+  - 原因：`select-view.js handleConvert` 的父子過濾會把已選的子節點 `index.aspx.preview.html` 濾掉、只留沒有 `_localPath` 的 CANVAS 父節點 `1:0`，於是 fallback 到 `index.aspx`（後端 404，正確路徑是 `index.aspx.preview.html`）。
+  - 暫時 workaround：在選擇節點頁**只勾選葉節點** `index.aspx.preview.html`（先「取消全選」再勾它），即可正常轉換進編輯器。
+  - 可能修法：本地模式父子過濾時，若父節點無 `_localPath` 而子節點有，應保留子節點；或 fallback 路徑改為實際存在的檔名。
 - 待辦/可選：
   1. 「容器縮放時子切圖不等比縮放」——切片模式本質限制，若要可考慮 transform 縮放容器。
   2. 「逐畫面可選 攤平/切片」切換鈕（讓需要像素級等同 Figma 的畫面用攤平）。
   3. 互動連動同義字字典擴充（其他公版命名差異大時）。
   4. 彈窗捲軸美化、文字內容無法當文字編輯（切圖本質）。
+  5. `ingame/`（52MB 本地設計稿）目前未納入 git；決定要 commit 還是加進 `.gitignore`。
 
 ## 5. 重要：避免再次遺失
 - 本 session 曾因 **detached HEAD** 導致工作目錄看似回到舊版（其實修正都已在 `main`，`git checkout main` 即還原）。
@@ -46,4 +55,4 @@
 - 另一份同步副本（純檔案，無需 git）：`C:\Users\raylee\Downloads\claude\claude`（已同步 12 個修正檔）。
 
 ## 6. 對照來源
-- 已修正的權威來源 = 本資料夾 `main` 分支 + 上述未提交的 visual-editor.js 變更。
+- 已修正的權威來源 = 本資料夾 `main` 分支（含 commit `3f72031`）。
