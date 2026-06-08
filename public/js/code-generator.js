@@ -101,6 +101,22 @@ export class CodeGenerator {
         ...node.styles,
       };
     }
+    if (tag === 'img' && node.imageUrl) {
+      // The <img src> already paints the slice. If the class also carries a
+      // background-image of the SAME slice (which _applyImageUrls sets), the
+      // browser paints it a SECOND time — sized `cover` and centred, so at a
+      // slightly different scale/position than the <img> content. The two copies
+      // overlap with an offset → the ghosted/duplicated text seen on every image.
+      // Drop the background paint for <img>; the src is the single source of truth.
+      // Guarded on node.imageUrl so an <img> that has no real src (placeholder)
+      // keeps its background as the only visual.
+      ruleStyles = { ...node.styles };
+      delete ruleStyles['background-image'];
+      delete ruleStyles['background'];
+      delete ruleStyles['background-size'];
+      delete ruleStyles['background-position'];
+      delete ruleStyles['background-repeat'];
+    }
     this._generateCssRule(className, ruleStyles);
 
     if (tag === 'img') {
