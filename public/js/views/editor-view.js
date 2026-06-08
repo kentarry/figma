@@ -74,10 +74,6 @@ export class EditorView {
     const backBtn = document.getElementById('btn-back-to-select');
     if (backBtn) {
       backBtn.addEventListener('click', () => {
-        // Auto-save before leaving
-        if (this.app._hasUnsavedChanges) {
-          this._saveToServer();
-        }
         this.app.showView('view-select');
         this.app.toast('已返回選擇畫面', 'info');
       });
@@ -110,7 +106,7 @@ export class EditorView {
       // call, so it must pick the right preset itself rather than always WIN.
       const tree = this.app.state.parsedTree;
       const figmaPreset = this.app.DEVICE_PRESETS.figma;
-      const useFigmaPreset = !this.app.state.isLocalMode && figmaPreset && tree && tree.bounds;
+      const useFigmaPreset = figmaPreset && tree && tree.bounds;
       this.visualEditor.setDevicePreset(useFigmaPreset ? figmaPreset : this.app.DEVICE_PRESETS.win);
       // Fit the (now correctly-sized) preset into the viewport. This must run
       // AFTER setDevicePreset — the iframe's own onload runs setScreen('__all__')
@@ -130,43 +126,6 @@ export class EditorView {
     this.visualEditor.onImageErrors = (errors) => {
       this._checkImageErrors();
     };
-
-    const fileSelect = document.getElementById('editor-file-select');
-    fileSelect.addEventListener('change', () => {
-      const selectedPath = fileSelect.value;
-      if (!selectedPath || selectedPath === this.app.state.activeFilePath) return;
-
-      const currentCode = this.visualEditor.getModifiedCode();
-      if (this.app.state.activeFilePath && this.app.state.localFiles[this.app.state.activeFilePath]) {
-        this.app.state.localFiles[this.app.state.activeFilePath].html = currentCode.html;
-        this.app.state.localFiles[this.app.state.activeFilePath].css = currentCode.css;
-      }
-      // Auto-save current file before switching
-      if (this.app._hasUnsavedChanges) {
-        this._saveToServer();
-      }
-
-      this.app.state.activeFilePath = selectedPath;
-      const fileData = this.app.state.localFiles[selectedPath];
-      if (!fileData) {
-        this.app.toast('無法讀取檔案資料', 'error');
-        return;
-      }
-      
-      this.app.state.generatedCode = { html: fileData.html, css: fileData.css };
-
-      this.visualEditor.loadCode(this.app.state.generatedCode.html, this.app.state.generatedCode.css);
-      this.app._renderProperties(null);
-
-      document.getElementById('code-html').textContent = this.app.state.generatedCode.html;
-      document.getElementById('code-css').textContent = this.app.state.generatedCode.css;
-      if (typeof Prism !== 'undefined') {
-        Prism.highlightElement(document.getElementById('code-html'));
-        Prism.highlightElement(document.getElementById('code-css'));
-      }
-      
-      this.app.toast(`已載入檔案: ${selectedPath.split('/').pop().split('\\').pop()}`, 'info');
-    });
 
     // Handle window resize to automatically recalculate and fit preview scale
     window.addEventListener('resize', () => {
@@ -260,10 +219,6 @@ export class EditorView {
 
     document.getElementById('btn-download-zip').addEventListener('click', async () => {
       const currentActiveCode = this.visualEditor.getModifiedCode();
-      if (this.app.state.activeFilePath && this.app.state.localFiles && this.app.state.localFiles[this.app.state.activeFilePath]) {
-        this.app.state.localFiles[this.app.state.activeFilePath].html = currentActiveCode.html;
-        this.app.state.localFiles[this.app.state.activeFilePath].css = currentActiveCode.css;
-      }
 
       try {
         const zipFiles = [];
@@ -471,36 +426,13 @@ export class EditorView {
         };
 
         // Collect all HTML content for image scanning
-        let allHtmlContent = '';
-
-        if (this.app.state.isLocalMode && this.app.state.localFiles && Object.keys(this.app.state.localFiles).length > 0) {
-          for (const [filePath, fileData] of Object.entries(this.app.state.localFiles)) {
-            allHtmlContent += fileData.html + '\n';
-          }
-        } else {
-          allHtmlContent = currentActiveCode.html;
-        }
+        const allHtmlContent = currentActiveCode.html;
 
         // Fetch all referenced images
         this.app.toast('正在收集圖片資源...', 'info', 2000);
         const imageFiles = await collectImages(allHtmlContent);
 
-        if (this.app.state.isLocalMode && this.app.state.localFiles && Object.keys(this.app.state.localFiles).length > 0) {
-          for (const [filePath, fileData] of Object.entries(this.app.state.localFiles)) {
-            const baseName = filePath.split('/').pop().split('\\').pop();
-            const htmlName = baseName.replace(/\.aspx$/i, '.html');
-            let htmlBody = fileData.html;
-            htmlBody = rewriteImagePaths(htmlBody, imageFiles);
-            zipFiles.push({
-              name: htmlName,
-              content: `<!DOCTYPE html>\n<html>\n<head>\n<meta charset="UTF-8">\n<link rel="stylesheet" href="style.css">\n</head>\n<body>\n${stripEditorChrome(htmlBody)}\n${interactiveRuntimeMarkup()}\n</body>\n</html>`
-            });
-          }
-          let cssContent = currentActiveCode.css;
-          cssContent = rewriteImagePaths(cssContent, imageFiles);
-          zipFiles.push({ name: 'style.css', content: cssContent });
-          zipFiles.push({ name: 'prompt.md', content: this.app.state.generatedPrompt });
-        } else {
+        {
           let htmlBody = rewriteImagePaths(currentActiveCode.html, imageFiles);
           let cssContent = rewriteImagePaths(currentActiveCode.css, imageFiles);
           // Inline the CSS (not just <link>) so the interactive HTML is fully
@@ -581,25 +513,14 @@ export class EditorView {
     });
 
     // Save now button.
-    // Local mode writes back to the source file; Figma mode has no source file on
-    // disk, so "save" means exporting the edited result — route it to Download ZIP
-    // (otherwise the button would silently do nothing for Figma conversions).
+    // Figma mode has no source file on disk, so "save" means exporting the edited
+    // result — route it to Download ZIP.
     const saveBtn = document.getElementById('btn-save-now');
     if (saveBtn) {
       saveBtn.addEventListener('click', () => {
-        if (this.app.state.isLocalMode) {
-          this._saveToServer();
-        } else {
-          this.app.toast('Figma 模式：將編輯結果匯出為新檔案 (ZIP)…', 'info');
-          document.getElementById('btn-download-zip')?.click();
-        }
+        this.app.toast('將編輯結果匯出為新檔案 (ZIP)…', 'info');
+        document.getElementById('btn-download-zip')?.click();
       });
-    }
-
-    // Restore button
-    const restoreBtn = document.getElementById('btn-restore');
-    if (restoreBtn) {
-      restoreBtn.addEventListener('click', () => this._restoreFromBackup());
     }
 
     // Undo/Redo buttons
@@ -726,33 +647,9 @@ export class EditorView {
 
     if (typeof Prism !== 'undefined') Prism.highlightAll();
 
-    // Handle Right Panel File Selector
+    // The multi-file selector was a local-mode-only feature; always hidden now.
     const fileSelectorContainer = document.getElementById('editor-file-selector-container');
-    const fileSelect = document.getElementById('editor-file-select');
-
-    if (this.app.state.isLocalMode && this.app.state.localFiles && Object.keys(this.app.state.localFiles).length > 1) {
-      fileSelectorContainer.classList.remove('hidden');
-      fileSelect.innerHTML = '';
-      
-      const seenNames = new Set();
-      for (const filePath of Object.keys(this.app.state.localFiles)) {
-        const fileName = filePath.split('/').pop().split('\\').pop();
-        if (seenNames.has(fileName.toLowerCase())) {
-          continue;
-        }
-        seenNames.add(fileName.toLowerCase());
-
-        const option = document.createElement('option');
-        option.value = filePath;
-        option.textContent = fileName;
-        if (filePath === this.app.state.activeFilePath) {
-          option.selected = true;
-        }
-        fileSelect.appendChild(option);
-      }
-    } else {
-      fileSelectorContainer.classList.add('hidden');
-    }
+    if (fileSelectorContainer) fileSelectorContainer.classList.add('hidden');
   }
 
   // ─────────────────────── Design Tree ──────────────────────────────
@@ -1192,22 +1089,6 @@ export class EditorView {
   _markUnsaved() {
     this.app._hasUnsavedChanges = true;
     this._setSaveStatus('unsaved');
-    clearTimeout(this.app._saveTimer);
-    this.app._saveTimer = setTimeout(() => this._saveToServer(), 2000);
-  }
-
-  async _ensureBackup() {
-    if (this.app._backupCreated || !this.app.state.isLocalMode || !this.app.state.activeFilePath) return;
-    try {
-      await fetch('/api/local/backup', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: this.app.state.activeFilePath })
-      });
-      this.app._backupCreated = true;
-    } catch (err) {
-      console.warn('Backup failed:', err);
-    }
   }
 
   collectImageUrlsAndNames(htmlContent, cssContent) {
@@ -1336,98 +1217,6 @@ export class EditorView {
     return images;
   }
 
-  async _saveToServer() {
-    const activePath = this.app.state.activeFilePath || 'index.aspx';
-    await this._ensureBackup();
-    this._setSaveStatus('saving');
-    try {
-      const code = this.visualEditor.getModifiedCode();
-      // Update in-memory state
-      if (this.app.state.localFiles && this.app.state.localFiles[activePath]) {
-        this.app.state.localFiles[activePath].html = code.html;
-        this.app.state.localFiles[activePath].css = code.css;
-      }
-      this.app.state.generatedCode = { html: code.html, css: code.css };
-
-      // Collect image proxy URLs and filenames to send to the server
-      const imagesList = this.collectImageUrlsAndNames(code.html, code.css);
-
-      const res = await fetch('/api/local/save', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ 
-          path: activePath, 
-          html: code.html, 
-          css: code.css,
-          images: imagesList
-        })
-      });
-      if (res.ok) {
-        this.app._hasUnsavedChanges = false;
-        this._setSaveStatus('saved');
-        
-        // Refresh local images list in the background
-        this.app.loadLocalImagesList().catch(() => {});
-
-        // Update code panels
-        document.getElementById('code-html').textContent = code.html;
-        document.getElementById('code-css').textContent = code.css;
-        if (typeof Prism !== 'undefined') {
-          Prism.highlightElement(document.getElementById('code-html'));
-          Prism.highlightElement(document.getElementById('code-css'));
-        }
-        // Show sync badge briefly
-        const badge = document.getElementById('code-sync-badge');
-        if (badge) {
-          badge.classList.remove('hidden');
-          setTimeout(() => badge.classList.add('hidden'), 3000);
-        }
-      } else {
-        this._setSaveStatus('unsaved');
-        this.app.toast('儲存失敗，請重試', 'error');
-      }
-    } catch (err) {
-      this._setSaveStatus('unsaved');
-      this.app.toast(`儲存失敗: ${err.message}`, 'error');
-    }
-  }
-
-  async _restoreFromBackup() {
-    if (!this.app.state.isLocalMode || !this.app.state.activeFilePath) {
-      this.app.toast('僅支援本地檔案還原', 'warning');
-      return;
-    }
-    if (!confirm('確定要還原檔案嗎？所有未儲存的修改將會丟失。')) return;
-    try {
-      const res = await fetch('/api/local/restore', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: this.app.state.activeFilePath })
-      });
-      if (res.ok) {
-        // Re-parse the original file
-        const parseRes = await fetch(`/api/local/parse?path=${encodeURIComponent(this.app.state.activeFilePath)}`);
-        if (parseRes.ok) {
-          const data = await parseRes.json();
-          this.app.state.localFiles[this.app.state.activeFilePath] = { html: data.html, css: data.css };
-          this.app.state.generatedCode = { html: data.html, css: data.css };
-          this.visualEditor.loadCode(data.html, data.css);
-          document.getElementById('code-html').textContent = data.html;
-          document.getElementById('code-css').textContent = data.css;
-          if (typeof Prism !== 'undefined') Prism.highlightAll();
-          this.app._hasUnsavedChanges = false;
-          this._setSaveStatus('saved');
-          this.app.toast('檔案已還原到原始狀態！', 'success');
-        }
-      } else {
-        const errData = await res.json();
-        this.app.toast(`還原失敗: ${errData.error || '未知錯誤'}`, 'error');
-      }
-    } catch (err) {
-      this.app.toast(`還原失敗: ${err.message}`, 'error');
-    }
-  }
-
   // ─────────────────────── Keyboard Shortcuts ───────────────────────
 
   _initShortcuts() {
@@ -1451,10 +1240,10 @@ export class EditorView {
       // Only handle shortcuts when in editor view
       if (this.app.state.currentView !== 'view-editor') return;
 
-      // Ctrl+S: Save
+      // Ctrl+S: Save = export the edited result as a ZIP (no source file on disk)
       if (e.ctrlKey && e.key === 's') {
         e.preventDefault();
-        this._saveToServer();
+        document.getElementById('btn-save-now')?.click();
         return;
       }
 

@@ -8,7 +8,6 @@
 const DEFAULT_STATE = () => ({
   currentView: 'view-connect',
   isConnected: false,
-  isLocalMode: false,
   fileKey: null,
   fileData: null,
   parsedTree: null,

@@ -12,6 +12,7 @@
 ## 1. 啟動方式
 - 啟動伺服器：`node server.js`（預設埠 3000，被佔用會自動換埠）。
 - 工具流程：連接 Figma Token → 貼檔案連結 → 選節點 → 轉換 → 視覺編輯器。
+- ⚠️ 本地模式（「使用本地設計稿 / ingame」）已**整個移除**（2026-06-08）。工具現在**只走 Figma 流程**。`ingame/` 資料夾、`ingame-routes.js`、所有 `/api/local/*` 路由與 `isLocalMode`/`localFiles` 相關前端程式碼都已刪除。詳見第 4 節。
 
 ### 測試用 Figma 資料（本專案範例）
 - Token：`<FIGMA_TOKEN_REDACTED>`
@@ -38,15 +39,16 @@
     - 按鈕 `btn_tip` 按住移動 >5px → 即選取並拖曳 25px（修正前按鈕完全不可拖）。
     - <5px 抖動的純點擊 → 只選取、不誤移（5px 門檻有效）。
     - input 欄位按下 → 不武裝拖曳、保留打字；仍可選取。
-- ✅ 已修 bug：本地模式「**全部選取**」後轉換失敗（toast「無法解析」）。
-  - 原因：父子過濾會把已選的子節點濾掉、只留沒有 `_localPath` 的 CANVAS 父節點，於是 fallback 到不存在的 `index.aspx`（404）。
-  - 修法：`select-view.js handleLocalConvert` 的 `walkDoc` 改為——選到的節點若本身無 `_localPath`，往下收集子孫的頁面檔（`collectLocalPaths`），並對 `filesToParse` 去重。已實機驗證「全選轉換」可正常進編輯器、無 console error。
+- ✅ 已**移除整個本地模式**（2026-06-08）。原「全選轉換」bug 連同 `handleLocalConvert` 一併刪除，不再相關。
+  - 刪除清單：`ingame/` 資料夾（52MB）、`ingame-routes.js`（含 `/api/local/*`、`/ingame-assets` static、`/Action` fallback）、server.js 的 mount 與 `csrfProtection`、`isLocalMode`/`localImagesMap`/`localFiles`/`activeFilePath` 相關前端碼、`loadLocalImagesList`/`handleLocalDemo`/`handleLocalConvert`/`_saveToServer`/`_ensureBackup`/`_restoreFromBackup`、連接頁「使用本地設計稿」按鈕、工具列「還原檔案」鈕、編輯器多檔切換器。
+  - 行為改變：編輯器「立即儲存」與 Ctrl+S 現在 = 匯出 ZIP（Figma 模式無地端檔可寫）。
+  - 已實機驗證 Figma 全流程：填入測試 Token+檔案連結 → 連接成功 → 選節點 `14154:1795` → 轉換（呼叫 `/api/figma/convert-nodes`、大量 image-proxy）→ 進編輯器，產出 104KB HTML、無 console error。
+- ⚠️ 待辦（移除本地模式的殘留）：`public/js/visual-editor.js` 仍在編輯器預覽 iframe 注入 3 個 `/ingame-assets/style/css/*.css`（master_v2/style/game_view），以及 betpage 國旗圖 `/ingame-assets/images/...`。這些屬於 **world-cup demo 外掛**（`public/js/plugins/demos/world-cup/`）的專案專屬主題，不是本地模式；`/ingame-assets` 路由已刪故會 404（不影響核心轉換，但每次預覽多 3 個 404）。要徹底清除需動到 world-cup 外掛，屬另一個決定。
 - 待辦/可選：
   1. 「容器縮放時子切圖不等比縮放」——切片模式本質限制，若要可考慮 transform 縮放容器。
   2. 「逐畫面可選 攤平/切片」切換鈕（讓需要像素級等同 Figma 的畫面用攤平）。
   3. 互動連動同義字字典擴充（其他公版命名差異大時）。
   4. 彈窗捲軸美化、文字內容無法當文字編輯（切圖本質）。
-  5. `ingame/`（52MB 本地設計稿）目前未納入 git；決定要 commit 還是加進 `.gitignore`。
 
 ## 5. 重要：避免再次遺失
 - 本 session 曾因 **detached HEAD** 導致工作目錄看似回到舊版（其實修正都已在 `main`，`git checkout main` 即還原）。

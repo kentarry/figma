@@ -7,7 +7,6 @@ import crypto from 'crypto';
 import path from 'path';
 
 // ── Module imports ──
-import ingameRoutes from './ingame-routes.js';
 import { getCachedResponse, setCachedResponse, cacheMiddleware, clearDiskCache } from './disk-cache.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -49,31 +48,6 @@ async function saveCachedImage(url, buffer, contentType) {
   }
 }
 
-// CSRF Defense middleware for local routes
-const csrfProtection = (req, res, next) => {
-  const origin = req.headers.origin;
-  const referer = req.headers.referer;
-  
-  const isLocal = (urlStr) => {
-    try {
-      const parsed = new URL(urlStr);
-      return parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '::1';
-    } catch (e) {
-      return false;
-    }
-  };
-  
-  if (origin && !isLocal(origin)) {
-    console.warn(`[CSRF Blocked] Origin: ${origin}`);
-    return res.status(403).json({ error: 'CSRF Protection: Forbidden origin.' });
-  }
-  if (referer && !isLocal(referer)) {
-    console.warn(`[CSRF Blocked] Referer: ${referer}`);
-    return res.status(403).json({ error: 'CSRF Protection: Forbidden referer.' });
-  }
-  next();
-};
-
 const app = express();
 const PORT = process.env.PORT || 3000;
 const FIGMA_API = 'https://api.figma.com/v1';
@@ -97,10 +71,6 @@ app.use((req, res, next) => {
   next();
 });
 app.use(express.static('./public'));
-
-// ── Mount ingame routes (includes /ingame-assets static + /api/local/* + /Action fallback) ──
-app.use('/api/local', csrfProtection);
-app.use(ingameRoutes);
 
 // ── Figma API helpers ──
 
@@ -1134,12 +1104,7 @@ function startServer(portToTry) {
   const server = app.listen(portToTry, () => {
     console.log('\n==================================================');
     console.log(`  Figma-to-Code server running at http://localhost:${portToTry}`);
-    if (process.env.LOCAL_DIR) {
-      console.log(`  📁 本地模式 — 資料夾: ${process.env.LOCAL_DIR}`);
-    } else {
-      console.log(`  🎨 Figma 模式 — 可連接 Figma API`);
-    }
-    console.log(`  Local assets served at http://localhost:${portToTry}/ingame-assets/`);
+    console.log(`  🎨 Figma 模式 — 可連接 Figma API`);
     console.log('==================================================');
     console.log(`  🚀 正在自動為您開啟瀏覽器...`);
     console.log(`  若瀏覽器未自動開啟，請造訪：http://localhost:${portToTry}`);

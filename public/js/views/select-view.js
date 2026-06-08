@@ -295,24 +295,6 @@ export class SelectView {
       `;
     }
 
-    // Local mode: preview images directly or show file info
-    if (this.app.state.isLocalMode && node._localPath) {
-      const ext = (node._localPath || '').split('.').pop().toLowerCase();
-      if (['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp'].includes(ext)) {
-        preview.innerHTML = `<img src="/ingame-assets/${node._localPath}" alt="${escapeHtml(node.name || '')}" class="preview-image" onerror="this.parentElement.innerHTML='<p style=color:var(--text-tertiary)>圖片載入失敗</p>'">`;
-      } else if (['aspx', 'html', 'htm'].includes(ext)) {
-        preview.innerHTML = `<div class="preview-placeholder"><i data-lucide="file-code" style="width:32px;height:32px;color:var(--accent-primary)"></i><p style="margin-top:8px">${escapeHtml(node.name)}</p><p style="font-size:11px;color:var(--text-tertiary);margin-top:4px">${node._fileSize ? Math.round(node._fileSize / 1024) + ' KB' : ''} · 點擊「開始轉換」預覽</p></div>`;
-        lucide.createIcons({ nodes: [preview] });
-      } else if (['css', 'scss', 'sass'].includes(ext)) {
-        preview.innerHTML = `<div class="preview-placeholder"><i data-lucide="palette" style="width:32px;height:32px;color:var(--accent-primary)"></i><p style="margin-top:8px">${escapeHtml(node.name)}</p><p style="font-size:11px;color:var(--text-tertiary);margin-top:4px">樣式檔案 · ${node._fileSize ? Math.round(node._fileSize / 1024) + ' KB' : ''}</p></div>`;
-        lucide.createIcons({ nodes: [preview] });
-      } else {
-        preview.innerHTML = `<div class="preview-placeholder"><i data-lucide="file" style="width:32px;height:32px"></i><p style="margin-top:8px">${escapeHtml(node.name)}</p></div>`;
-        lucide.createIcons({ nodes: [preview] });
-      }
-      return;
-    }
-
     // Figma mode: fetch rendered image
     if (this.app.state.fileKey) {
       this.figmaApi.getImages(this.app.state.fileKey, node.id, 'png', 2)
@@ -455,9 +437,6 @@ export class SelectView {
     const originalNodeIds = [...this.app.state.selectedNodes];
     if (!originalNodeIds.length) return;
 
-    // Load local images list to ensure mapping is ready
-    await this.app.loadLocalImagesList();
-
     // Filter out redundant child nodes if their parent/ancestor is already selected
     const selectedSet = new Set(originalNodeIds);
     const nodeIds = [];
@@ -508,11 +487,6 @@ export class SelectView {
     this.app.setProgress(10);
 
     try {
-      // Local mode: parse ASPX/HTML files directly
-      if (this.app.state.isLocalMode) {
-        return await this.handleLocalConvert(nodeIds, spinner);
-      }
-
       // ── Use /api/figma/convert-nodes: only fetch & export selected nodes ──
       this.app.setProgress(20);
       const token = this.figmaApi.getToken();
@@ -752,154 +726,4 @@ export class SelectView {
     }
   }
 
-  // ─── Convert (Local mode) ───
-
-  async handleLocalConvert(nodeIds, spinner) {
-    this.app.setProgress(30);
-
-    // Walk fileData to find selected ASPX/HTML files.
-    // A selected node may itself be a page file (has _localPath) OR a container
-    // such as the CANVAS parent that has no _localPath — in the latter case we
-    // descend and collect every page file beneath it. This makes "全部選取"
-    // (which keeps only the CANVAS after parent-filtering) work the same as
-    // selecting the leaf page node directly.
-    const htmlNodes = [];
-    const collectLocalPaths = (node) => {
-      if (!node) return;
-      if (node._localPath) htmlNodes.push(node);
-      if (node.children) {
-        for (const child of node.children) collectLocalPaths(child);
-      }
-    };
-    const walkDoc = (docNode) => {
-      if (!docNode) return;
-      if (nodeIds.includes(docNode.id)) {
-        // Gather this node and any page files in its subtree, then stop
-        // descending — its whole subtree is already accounted for.
-        collectLocalPaths(docNode);
-        return;
-      }
-      if (docNode.children) {
-        for (const child of docNode.children) walkDoc(child);
-      }
-    };
-    walkDoc(this.app.state.fileData.document);
-
-    // Filter to only ASPX/HTML files
-    const pageFiles = htmlNodes.filter(n => {
-      const ext = (n._localPath || '').split('.').pop().toLowerCase();
-      return ['aspx', 'html', 'htm'].includes(ext);
-    });
-
-    // Determine which file to parse (dedupe — a subtree may surface the same path)
-    const filesToParse = pageFiles.length > 0
-      ? [...new Set(pageFiles.map(n => n._localPath))]
-      : ['index.aspx'];
-
-    this.app.state.localFiles = {};
-
-    for (const filePath of filesToParse) {
-      try {
-        const parseRes = await fetch(`/api/local/parse?path=${encodeURIComponent(filePath)}`);
-        if (parseRes.ok) {
-          const data = await parseRes.json();
-          this.app.state.localFiles[filePath] = {
-            html: data.html,
-            css: data.css
-          };
-        }
-      } catch (err) {
-        console.error(`Error parsing file ${filePath}:`, err);
-      }
-    }
-
-    this.app.setProgress(60);
-
-    // Choose preferred file to show first (e.g. index.aspx if present, or the first file)
-    let activePath = filesToParse.find(p => p.toLowerCase().endsWith('index.aspx'));
-    if (!activePath || !this.app.state.localFiles[activePath]) {
-      activePath = Object.keys(this.app.state.localFiles)[0];
-    }
-
-    if (!activePath) {
-      this.app.toast('無法解析選取的任何檔案', 'error');
-      spinner.classList.add('hidden');
-      this.app.setProgress(0, false);
-      return;
-    }
-
-    this.app.state.activeFilePath = activePath;
-    const activeFileData = this.app.state.localFiles[activePath];
-    this.app.state.generatedCode = { html: activeFileData.html, css: activeFileData.css };
-
-    this.app.setProgress(80);
-
-    // Build a simple tree for the editor
-    const simpleTree = {
-      id: 'root',
-      name: 'ingame',
-      type: 'FRAME',
-      className: 'ingame',
-      htmlTag: 'div',
-      styles: {},
-      children: [],
-      visible: true,
-      _colorSystem: [],
-      _fontSystem: [],
-    };
-
-    this.app.state.parsedTree = simpleTree;
-
-    const options = this.app._getPromptOptions();
-    const prompt = this.promptBuilder.build(simpleTree, options);
-    this.app.state.generatedPrompt = prompt;
-    this.app.setProgress(100);
-
-    this.app.enableNav('view-editor');
-    this.app.enableNav('view-prompt');
-
-    this.app._loadEditorView(this.app.state.generatedCode, simpleTree);
-    this.app._loadPromptView(prompt);
-
-    // Populate screen selector with local mode screens (main + betting pages + popups)
-    const select = document.getElementById('select-editor-screen');
-    if (select) {
-      select.innerHTML = '';
-      const localScreens = [
-        { value: 'main', label: '主畫面' },
-        { value: 'betpage-3', label: '投注畫面 (分組賽)' },
-        { value: 'betpage-2', label: '投注畫面 (淘汰賽)' },
-      ];
-      const virtualScreens = [
-        { value: 'question', label: '📋 活動說明' },
-        { value: 'record', label: '📊 查看結果' },
-      ];
-      for (const s of localScreens) {
-        const opt = document.createElement('option');
-        opt.value = s.value;
-        opt.textContent = s.label;
-        select.appendChild(opt);
-      }
-      const sep = document.createElement('option');
-      sep.disabled = true;
-      sep.textContent = '── 彈窗畫面 ──';
-      select.appendChild(sep);
-      for (const vs of virtualScreens) {
-        const opt = document.createElement('option');
-        opt.value = vs.value;
-        opt.textContent = vs.label;
-        select.appendChild(opt);
-      }
-    }
-
-    // Show at zoom-to-fit initially when conversion/slicing is done
-    const zoomPercent = this.app.visualEditor.fitToScreen();
-    const zoomLabel = document.getElementById('zoom-level');
-    if (zoomLabel && zoomPercent) zoomLabel.textContent = `${zoomPercent}%`;
-
-    this.app.toast('本地檔案轉換完成！', 'success');
-    setTimeout(() => this.app.showView('view-editor'), 400);
-
-    spinner.classList.add('hidden');
-  }
 }

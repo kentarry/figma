@@ -78,12 +78,6 @@ export class ConnectView {
 
     connectBtn.addEventListener('click', () => this.handleConnect());
 
-    // Local demo button
-    const demoBtn = document.getElementById('btn-local-demo');
-    if (demoBtn) {
-      demoBtn.addEventListener('click', () => this.handleLocalDemo());
-    }
-
     // Clear disk cache button
     const clearCacheBtn = document.getElementById('btn-clear-disk-cache');
     if (clearCacheBtn) {
@@ -129,57 +123,6 @@ export class ConnectView {
     } else {
       hintEl.classList.add('hidden');
       if (btnText) btnText.textContent = '連接 Figma';
-    }
-  }
-
-  // ─── Handle local demo ───
-  async handleLocalDemo() {
-    const spinner = document.getElementById('connect-spinner');
-    const btnText = document.querySelector('#btn-local-demo .btn-text');
-    const stepsContainer = document.getElementById('status-steps');
-
-    if (spinner) spinner.classList.remove('hidden');
-    if (btnText) btnText.textContent = '讀取中...';
-    stepsContainer.innerHTML = '';
-
-    const addStep = (text, status = 'loading') => {
-      const step = document.createElement('div');
-      step.className = `status-step ${status}`;
-      step.innerHTML = `<span class="step-indicator"></span><span class="step-text">${text}</span>`;
-      stepsContainer.appendChild(step);
-      return step;
-    };
-
-    try {
-      this.app.setProgress(20);
-      const step1 = addStep('掃描本地設計稿資料夾...');
-
-      const res = await fetch('/api/local/scan');
-      if (!res.ok) throw new Error('無法掃描本地檔案');
-      const fileData = await res.json();
-      this.app.state.fileData = fileData;
-      this.app.state.isLocalMode = true;
-      step1.className = 'status-step success';
-      this.app.setProgress(60);
-
-      const step2 = addStep('解析檔案結構...');
-      await new Promise(r => setTimeout(r, 300));
-      step2.className = 'status-step success';
-      this.app.setProgress(100);
-
-      this.app._updateConnectionStatus(true);
-      this.app.enableNav('view-select');
-      this.app._populateSelectView(fileData);
-      this.app.toast('成功讀取本地設計稿！', 'success');
-
-      setTimeout(() => this.app.showView('view-select'), 500);
-    } catch (err) {
-      addStep(`錯誤: ${err.message}`, 'error');
-      this.app.setProgress(0, false);
-      this.app.toast(`讀取失敗: ${err.message}`, 'error');
-    } finally {
-      if (spinner) spinner.classList.add('hidden');
-      if (btnText) btnText.textContent = '使用本地設計稿';
     }
   }
 
