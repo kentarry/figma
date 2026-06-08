@@ -190,7 +190,6 @@ document.addEventListener('error', function(e) {
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chiron+GoRound+TC:wght@200..900&family=Noto+Sans+TC:wght@100..900&family=Noto+Sans:ital,wght@0,100..900;1,100..900&display=swap">
 <link rel="stylesheet" href="https://unpkg.com/swiper@8/swiper-bundle.min.css" />
-${figmaStylesheets}
 <style>
 ${css}
 
@@ -390,64 +389,6 @@ img[alt="Image"][src="undefined"] {
 </head>
 <body>
 ${html}
-${isFigmaMode ? `
-<div class="popup">
-  <div class="popup__main popup-base question">
-    <a class="btn-close" href="#"></a>
-    <h2 id="rulesPopupTitle">${isWorldCup ? '活動規則說明' : rulesTitle}</h2>
-    <div class="main" id="rulesPopupContent">
-      ${isWorldCup ? `
-      <div class="part">
-        <ol>
-          <li>分組賽要猜哪個國家會是該組的第一名晉級。</li>
-          <li>32強、16強、半準決賽、準決賽、季軍賽、冠軍賽則是猜哪一個球隊獲勝。</li>
-          <li>可下注的球隊會隨著戰積確定後持續新增至可下注清單內。</li>
-          <li>每個階段的獎金都會不同，越靠近決賽預測獎金越高！</li>
-          <li>各階段下注開放時間不同，請參照後續表格，留意開放時間。</li>
-          <li>開放下注期間每消耗1張下注券，即可投注一次。</li>
-          <li>每個階段獲得的下注券無法帶到下一個階段，該階段結束下注時會清除該階段剩餘未下注的下注券，請把握時間下注。</li>
-          <li>下注券可透過遊戲內的任務、活動等機制取得。</li>
-          <li>各階段結束後，會平分獎金池內的所有獎金給預測成功的下注券玩家。</li>
-          <li>獎金請在2026/7/29(三)11:59前領取，開啟此活動介面即可領獎。</li>
-        </ol>
-      </div>
-      ` : rulesContentHTML}
-    </div>
-  </div>
-  <div class="popup__main popup-base record">
-    <a class="btn-close" href="#"></a>
-    <h2>${isWorldCup ? '我的押注' : recordTitle}</h2>
-    <div class="main" id="recordPopupContent">
-      ${isWorldCup ? `
-      <div class="part">
-        <table class="table table-full" id="recordTable">
-          <thead>
-            <tr>
-              <th>場次</th>
-              <th>隊伍</th>
-              <th>我的押注</th>
-              <th>結果</th>
-            </tr>
-          </thead>
-          <tbody id="recordTableBody">
-            <tr><td>分組賽 A組</td><td><img src="/ingame-assets/images/betpage/Flag_of_Brazil.png" title="巴西" style="height:24px"></td><td>100</td><td><span style="color:#4cff4c">✓ 猜中</span></td></tr>
-            <tr><td>分組賽 B組</td><td><img src="/ingame-assets/images/betpage/Flag_of_Spain.png" title="西班牙" style="height:24px"></td><td>50</td><td><span style="color:#ff6b6b">✗ 未中</span></td></tr>
-          </tbody>
-        </table>
-      </div>
-      ` : recordContentHTML}
-    </div>
-  </div>
-  <div class="popup__main popup-base store">
-    <a class="btn-close" href="#"></a>
-    <h2>${storeTitle}</h2>
-    <div class="main" id="storePopupContent">
-      ${storeContentHTML}
-    </div>
-  </div>
-</div>
-<div class="ingame__popup--bg"></div>
-` : ''}
 <script src="https://unpkg.com/jquery@3.7.1/dist/jquery.min.js"></script>
 <script src="https://unpkg.com/swiper@8/swiper-bundle.min.js"></script>
 
