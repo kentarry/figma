@@ -660,6 +660,15 @@ export class ScreenManager {
         }
       }
 
+      // The popup dim overlay (ingame__popup--bg) WRAPS the dialog content, so it
+      // must sit ABOVE the game buttons promoted to z:50/100 above — otherwise the
+      // game's 交付/說明/紀錄 buttons (and other promoted controls) bleed on top of
+      // an open popup dialog. It only paints when its popup screen is active, so a
+      // high z-index here is harmless on non-popup screens.
+      if (fnameLower.includes('popup--bg')) {
+        el.style.zIndex = '200';
+      }
+
       // Small elements (likely buttons/icons) that aren't decorative get pointer-events auto
       const w = el.offsetWidth || parseFloat(el.style.width) || 0;
       const h = el.offsetHeight || parseFloat(el.style.height) || 0;
