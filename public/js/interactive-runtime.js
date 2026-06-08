@@ -136,8 +136,18 @@ export function interactiveRuntimeMarkup() {
       return null;
     }
 
-    function closeAll(){ for(var i=0;i<popups.length;i++) popups[i].classList.remove('is-active'); }
-    function openPopup(pop){ if(!pop) return; closeAll(); pop.classList.add('is-active'); }
+    // Each popup frame is a FULL-SCREEN design that already bakes in the game
+    // background (every "popup__main__*" frame is the whole screen WITH the popup,
+    // not just the dialog). So while a popup is open the main screen MUST be hidden
+    // — otherwise the two full-screen layers overlap exactly and every shared
+    // element (counters like 000000, backgrounds, text) renders twice, producing
+    // the ghosted/duplicated text. Restore the main only once no popup is open.
+    function anyPopupOpen(){ for(var i=0;i<popups.length;i++){ if(popups[i].classList.contains('is-active')) return true; } return false; }
+    function hideMains(){ for(var i=0;i<mains.length;i++) mains[i].classList.remove('is-active'); }
+    function showMain(){ var m = mains[0] || screens[0]; if(m) m.classList.add('is-active'); }
+    function closeAll(){ for(var i=0;i<popups.length;i++) popups[i].classList.remove('is-active'); showMain(); }
+    function closePopup(pop){ if(pop) pop.classList.remove('is-active'); if(!anyPopupOpen()) showMain(); }
+    function openPopup(pop){ if(!pop) return; for(var i=0;i<popups.length;i++) popups[i].classList.remove('is-active'); hideMains(); pop.classList.add('is-active'); }
 
     // ---- initial state: first main visible, popups hidden ----
     for(var a=0;a<screens.length;a++) screens[a].classList.remove('is-active');
@@ -154,8 +164,8 @@ export function interactiveRuntimeMarkup() {
         btn.addEventListener('click', function(e){
           e.preventDefault(); e.stopPropagation();
           var inPopup=btn.closest ? btn.closest('[data-ingame-screen]') : null;
-          if(isClose){ if(inPopup && isPopup(inPopup)) inPopup.classList.remove('is-active'); else closeAll(); return; }
-          if(isConfirm){ var pr=popupFor('prize'); if(pr){ openPopup(pr); } else if(inPopup&&isPopup(inPopup)){ inPopup.classList.remove('is-active'); } return; }
+          if(isClose){ if(inPopup && isPopup(inPopup)) closePopup(inPopup); else closeAll(); return; }
+          if(isConfirm){ var pr=popupFor('prize'); if(pr){ openPopup(pr); } else if(inPopup&&isPopup(inPopup)){ closePopup(inPopup); } return; }
           var target=popupFor(key);
           if(target) openPopup(target);
         }, false);
@@ -165,7 +175,7 @@ export function interactiveRuntimeMarkup() {
 
     // click on a popup's own dim backdrop (the screen element itself) closes it
     for(var d=0;d<popups.length;d++){ (function(pop){
-      pop.addEventListener('click', function(e){ if(e.target===pop) pop.classList.remove('is-active'); }, false);
+      pop.addEventListener('click', function(e){ if(e.target===pop) closePopup(pop); }, false);
     })(popups[d]); }
 
     // ---- scale-to-fit the window (mobile + desktop), CRISP ----
