@@ -3,6 +3,56 @@
 > 這是一個 Figma → HTML/CSS 切版工具（Node + Express + 瀏覽器端 ES modules）。
 > 下面記錄目前狀態、已完成的修正、未完成事項、以及如何接續。
 
+---
+
+## ⭐ 最新交接（2026-06-08，請新 session 先讀這段）
+
+### A. 這次 session 已修好並驗證的問題（都已 commit 到 main）
+| # | 問題 | commit | 驗證方式 |
+|---|------|--------|---------|
+| 1 | 「按住即拖曳」單一手勢（按鈕也能拖） | `3f72031` | 合成事件實測 |
+| 2 | **整個移除本地(ingame)模式**，工具只走 Figma | `5991276` | 實機 Figma 全流程 |
+| 3 | 彈窗文字**重影/ghosting**（同一切圖被 `<img src>`＋同圖 `background-image` 畫兩次） | `902dd46` | DOM：205 張 img 皆 0 背景 |
+| 4 | `_hideImagePlaceholders` 把真實 `<img>` 切片誤判隱藏（左側面板/計數器消失） | `a5f7bb2` | DOM：面板/計數器可見且載入 |
+| 5 | 移除注入的**假示範彈窗**（擲骰子/競技麻將範本），改顯示真 figma 彈窗 | `435fa86` | DOM：0 假彈窗、點說明導向真 frame |
+| 6 | 彈窗**交付按鈕浮在對話框上**（按鈕 z50 > 對話框 z1） | `5385a60` | DOM：遮罩 z200 在按鈕之上 |
+| 7 | 彈窗**捲軸 + 黑色溢出**（5191px 對話框被 overflow-y:auto 捲動） | `5449795` | DOM：screen overflow hidden、無捲軸 |
+| 8 | 彈窗**整片黑色背景**（0.8 黑遮罩蓋住遊戲） | `2843b20` | DOM：遮罩透明、ingamebg 露出 |
+
+使用者已用截圖確認：主畫面、交付彈窗、紀錄彈窗、計數器都**正確了**（黑色消失、露出遊戲、無重影、按鈕不蓋）。
+
+### B. ⚠️ 唯一剩下的問題：「活動說明(description)」彈窗內部**文字疊字**
+- 症狀：`popup__main__description` 彈窗裡，「活動說明」區段標籤(h3, y284) 跟乾淨的清單大圖「1.透過商城...」(y277) **疊在一起**。
+- 根因（已查清）：figma 的「活動說明」是個**病態的 5191px 高 instance**。乾淨清單被壓平成一張圖（緊湊、正確），但結構化的區段標題/內容被切片**散佈在 0~5191px**（h3 在 y3509、y4816…），其中「活動說明」標籤剛好落在清單圖正上方 → 疊字。
+- 為何難修：**標籤和清單都需要**，是「位置疊到」不是「重複可刪」；要重新定位，但**盲改無法驗證**、且風險波及已修好的 7 個畫面。
+- 兩條務實路線：
+  - **(手動)** 進編輯模式把「活動說明」標籤往上拖一點即可（拖曳功能就是 #1 修好的）。
+  - **(Claude in Chrome)** 連使用者瀏覽器、看著精準定位再驗證（使用者已選這條，見 D 節）。
+
+### C. ⚠️ 重要環境限制
+- 本 session 的 **`preview_*` 截圖工具完全壞掉**（連純 `<h1>` 頁面 `preview_screenshot` 都逾時）。所以所有驗證都改用 **`preview_eval` 讀 DOM 數值** + **下載切片 PNG 用 Read 工具看圖**。
+- 但 `preview_eval` 可正常用、`preview_start` 可起伺服器。**驅動轉換流程的可靠寫法**（UI click 有時不觸發，改用直接呼叫）：
+  ```js
+  // 連接（直接呼叫 handler，避免 button click 不觸發）
+  document.getElementById('input-token').value='<FIGMA_TOKEN_REDACTED>';
+  document.getElementById('input-figma-url').value='https://www.figma.com/design/u2LdiIVRUWermsjT6D0qe4/Test?node-id=14154-1795';
+  await window.app.connectView.handleConnect();      // 等 ~6-9s，state.fileData 會有
+  window.app.selectView.handleConvert();             // 等 ~13-15s（圖已快取），state.parsedTree 會有
+  window.app.showView('view-editor');
+  // 切到某畫面： window.app.visualEditor.setScreen('popup__main__description')
+  ```
+- 注意：每次改了原始碼要 **reload 頁面**（`window.location.href='http://localhost:<port>/'`）讓瀏覽器重抓 ES module，再重跑連接+轉換。
+
+### D. 下一步：使用者選擇用 **Claude in Chrome** 接續修「活動說明」疊字
+- 目前 `mcp__Claude_in_Chrome__list_connected_browsers` 回傳空陣列（**尚未連線**）。
+- 新 session 要做：請使用者在 Chrome 裝「Claude in Chrome」擴充、用同一帳號登入、開啟切版工具分頁並授權該分頁 → 再 `list_connected_browsers` → `select_browser` → 用 `computer`(screenshot) 實際看畫面、精準修「活動說明」標籤位置、看著驗證。
+- 若連不上，退而求其次走 B 節的「手動拖曳」。
+
+### E. 測試資料（同下方第 1 節）
+Token `<FIGMA_TOKEN_REDACTED>`、fileKey `u2LdiIVRUWermsjT6D0qe4`、node-id `14154:1795`（CANVAS「小遊戲」，含 8 畫面：首頁/index/6 個 popup__main__*）。**選節點只選葉節點或直接用 node-id 自動選**即可轉換。
+
+---
+
 ## 0. 開新 session 第一件事
 1. 在**工作資料夾**開啟：`C:\Users\raylee\Desktop\245572【AI開發】設計稿切版研究`
 2. 確認在 `main` 分支：`git branch --show-current`（應為 `main`，**不要 detached HEAD**）。
