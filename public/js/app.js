@@ -452,9 +452,15 @@ class App {
       if (_isScreen) {
         node._isScreen = true;
         node.styles = node.styles || {};
+        // CLIP each screen to its own Figma frame size (Figma frames clip their
+        // children). Some popup frames hold a dialog instance much taller than the
+        // 788px frame (e.g. popup__main__description: a 5191px 活動說明 instance in a
+        // 788px frame); Figma shows only the framed top. Using overflow-y:auto here
+        // turned that into a scrollbar that revealed the over-tall/empty (black)
+        // area below the frame. Clipping both axes keeps the popup "符合版面".
         delete node.styles.overflow;
         node.styles['overflow-x'] = 'hidden';
-        node.styles['overflow-y'] = 'auto';
+        node.styles['overflow-y'] = 'hidden';
       }
 
       // Under a node that already baked an ancestor frame image, every
