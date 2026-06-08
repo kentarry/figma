@@ -757,12 +757,27 @@ export class SelectView {
   async handleLocalConvert(nodeIds, spinner) {
     this.app.setProgress(30);
 
-    // Walk fileData to find selected ASPX/HTML files
+    // Walk fileData to find selected ASPX/HTML files.
+    // A selected node may itself be a page file (has _localPath) OR a container
+    // such as the CANVAS parent that has no _localPath — in the latter case we
+    // descend and collect every page file beneath it. This makes "全部選取"
+    // (which keeps only the CANVAS after parent-filtering) work the same as
+    // selecting the leaf page node directly.
     const htmlNodes = [];
+    const collectLocalPaths = (node) => {
+      if (!node) return;
+      if (node._localPath) htmlNodes.push(node);
+      if (node.children) {
+        for (const child of node.children) collectLocalPaths(child);
+      }
+    };
     const walkDoc = (docNode) => {
       if (!docNode) return;
-      if (nodeIds.includes(docNode.id) && docNode._localPath) {
-        htmlNodes.push(docNode);
+      if (nodeIds.includes(docNode.id)) {
+        // Gather this node and any page files in its subtree, then stop
+        // descending — its whole subtree is already accounted for.
+        collectLocalPaths(docNode);
+        return;
       }
       if (docNode.children) {
         for (const child of docNode.children) walkDoc(child);
@@ -776,9 +791,9 @@ export class SelectView {
       return ['aspx', 'html', 'htm'].includes(ext);
     });
 
-    // Determine which file to parse
+    // Determine which file to parse (dedupe — a subtree may surface the same path)
     const filesToParse = pageFiles.length > 0
-      ? pageFiles.map(n => n._localPath)
+      ? [...new Set(pageFiles.map(n => n._localPath))]
       : ['index.aspx'];
 
     this.app.state.localFiles = {};

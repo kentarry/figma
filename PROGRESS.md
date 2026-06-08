@@ -38,10 +38,9 @@
     - 按鈕 `btn_tip` 按住移動 >5px → 即選取並拖曳 25px（修正前按鈕完全不可拖）。
     - <5px 抖動的純點擊 → 只選取、不誤移（5px 門檻有效）。
     - input 欄位按下 → 不武裝拖曳、保留打字；仍可選取。
-- ⚠️ 已知 bug（待修）：本地模式「**全部選取**」後按「開始轉換」會失敗（toast「無法解析」）。
-  - 原因：`select-view.js handleConvert` 的父子過濾會把已選的子節點 `index.aspx.preview.html` 濾掉、只留沒有 `_localPath` 的 CANVAS 父節點 `1:0`，於是 fallback 到 `index.aspx`（後端 404，正確路徑是 `index.aspx.preview.html`）。
-  - 暫時 workaround：在選擇節點頁**只勾選葉節點** `index.aspx.preview.html`（先「取消全選」再勾它），即可正常轉換進編輯器。
-  - 可能修法：本地模式父子過濾時，若父節點無 `_localPath` 而子節點有，應保留子節點；或 fallback 路徑改為實際存在的檔名。
+- ✅ 已修 bug：本地模式「**全部選取**」後轉換失敗（toast「無法解析」）。
+  - 原因：父子過濾會把已選的子節點濾掉、只留沒有 `_localPath` 的 CANVAS 父節點，於是 fallback 到不存在的 `index.aspx`（404）。
+  - 修法：`select-view.js handleLocalConvert` 的 `walkDoc` 改為——選到的節點若本身無 `_localPath`，往下收集子孫的頁面檔（`collectLocalPaths`），並對 `filesToParse` 去重。已實機驗證「全選轉換」可正常進編輯器、無 console error。
 - 待辦/可選：
   1. 「容器縮放時子切圖不等比縮放」——切片模式本質限制，若要可考慮 transform 縮放容器。
   2. 「逐畫面可選 攤平/切片」切換鈕（讓需要像素級等同 Figma 的畫面用攤平）。
