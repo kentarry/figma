@@ -7,6 +7,9 @@
 
 ## ⭐ 最新交接（2026-06-08，請新 session 先讀這段）
 
+> **2026-06-08 補記（最新）**：description 疊字**已修好並驗證**（見 A 表 #9、B 段）。
+> 8 畫面全部驗證通過（0 破圖、0 殘留溢出），切版輸出與 figma 官方匯出圖比對一致。
+
 ### A. 這次 session 已修好並驗證的問題（都已 commit 到 main）
 | # | 問題 | commit | 驗證方式 |
 |---|------|--------|---------|
@@ -18,38 +21,52 @@
 | 6 | 彈窗**交付按鈕浮在對話框上**（按鈕 z50 > 對話框 z1） | `5385a60` | DOM：遮罩 z200 在按鈕之上 |
 | 7 | 彈窗**捲軸 + 黑色溢出**（5191px 對話框被 overflow-y:auto 捲動） | `5449795` | DOM：screen overflow hidden、無捲軸 |
 | 8 | 彈窗**整片黑色背景**（0.8 黑遮罩蓋住遊戲） | `2843b20` | DOM：遮罩透明、ingamebg 露出 |
+| 9 | **description 彈窗文字疊字**（區段標題疊在規則清單上） | _本次_ | DOM 量測 topGap/bottomGap +1、figma 匯出圖 1:1 疊圖比對一致 |
 
 使用者已用截圖確認：主畫面、交付彈窗、紀錄彈窗、計數器都**正確了**（黑色消失、露出遊戲、無重影、按鈕不蓋）。
 
-### B. ⚠️ 唯一剩下的問題：「活動說明(description)」彈窗內部**文字疊字**
-- 症狀：`popup__main__description` 彈窗裡，「活動說明」區段標籤(h3, y284) 跟乾淨的清單大圖「1.透過商城...」(y277) **疊在一起**。
-- 根因（已查清）：figma 的「活動說明」是個**病態的 5191px 高 instance**。乾淨清單被壓平成一張圖（緊湊、正確），但結構化的區段標題/內容被切片**散佈在 0~5191px**（h3 在 y3509、y4816…），其中「活動說明」標籤剛好落在清單圖正上方 → 疊字。
-- 為何難修：**標籤和清單都需要**，是「位置疊到」不是「重複可刪」；要重新定位，但**盲改無法驗證**、且風險波及已修好的 7 個畫面。
-- 兩條務實路線：
-  - **(手動)** 進編輯模式把「活動說明」標籤往上拖一點即可（拖曳功能就是 #1 修好的）。
-  - **(Claude in Chrome)** 連使用者瀏覽器、看著精準定位再驗證（使用者已選這條，見 D 節）。
+### B. ✅ 已解決：「活動說明(description)」彈窗**文字疊字**
+- 症狀：`popup__main__description` 裡「活動說明」「獎品內容:」兩個區段標題(h3) 疊在乾淨規則清單大圖上。
+- **真正根因（與舊推測不同！）**：不是「標題位置錯」。是**清單大圖溢出容器**——
+  figma 把整段規則壓平成一張 **418px 高**的圖 `cls__1__透過商城…`，但切版產的 flex 容器只有 312px，
+  又因 `align-items:center` 讓圖**上下各溢出 53px**，撞到上方「活動說明」與下方「獎品內容:」標題。
+  （舊筆記說的 5191px 高 instance 其實是切版把獎品表整段攤平的副作用；figma 官方匯出是 1400×788 乾淨彈窗。）
+- **修法**（`public/js/editor/screen-manager.js` 的 `fixFigmaOverlays` 末段）：偵測「img 比其 flex 容器高」的病態切片，
+  把它溢出的各層祖先撐高到圖高、改 `align-items:flex-start`，讓 flex 欄重排、上下標題自然讓開。
+  - **自我侷限**：只在 `imgH > parent + 12px` 時觸發（正常切片不動）；**冪等**：撐開後 img==容器高，重跑不再觸發。
+  - **驗證**：reload→重連→重轉（全新程式碼）後 description `topGap +1 / bottomGap +1`；8 畫面 0 破圖、0 殘留溢出；
+    下載 figma frame 匯出圖（node `14154:3928`，1400×788）做 50% 1:1 疊圖比對，文字清晰單一無重影 → 一致。
+- **切片像素一致性**：每張 `<img>` 都是直接抓 figma image-export（`/api/figma/image-proxy`），就是 figma 那張圖本身。
+- ⚠️ 結構差異（不影響可視結果）：切版把獎品表攤平成高欄再裁切 788px；figma 是 788px 可捲動彈窗。終端畫面相同、DOM 結構不同。
 
-### C. ⚠️ 重要環境限制
-- 本 session 的 **`preview_*` 截圖工具完全壞掉**（連純 `<h1>` 頁面 `preview_screenshot` 都逾時）。所以所有驗證都改用 **`preview_eval` 讀 DOM 數值** + **下載切片 PNG 用 Read 工具看圖**。
-- 但 `preview_eval` 可正常用、`preview_start` 可起伺服器。**驅動轉換流程的可靠寫法**（UI click 有時不觸發，改用直接呼叫）：
+### C. ⚠️ 重要環境限制與可靠驗證寫法
+- **`preview_screenshot` 對 srcdoc iframe 的彈窗覆蓋層光柵化不穩**：常抓到空白幀（黑畫面）或切換載入轉圈，**重試 2~3 次**通常能拿到好的一張。主畫面/index 多半一次成功，彈窗較易黑。
+- 因此**最可靠的驗證仍是 `preview_eval` 讀 DOM 數值**（位置/重疊/破圖/載入），截圖只當輔助佐證。
+- **設計稿對比疊圖**（`#figma-overlay`，工具列「設計稿對比」鈕＋透明度滑桿）可做 1:1 比對：
+  `editorView._updateFigmaOverlay(screen)` 載入該畫面 figma 匯出圖當背景，設 50% 看有無重影。**注意要 55%+ 縮放看**，28% 小縮放的模糊會誤判成重影。
+- **驅動轉換流程的可靠寫法**（UI click 有時不觸發，改直接呼叫 handler）：
   ```js
-  // 連接（直接呼叫 handler，避免 button click 不觸發）
-  document.getElementById('input-token').value='<FIGMA_TOKEN_REDACTED>';
-  document.getElementById('input-figma-url').value='https://www.figma.com/design/u2LdiIVRUWermsjT6D0qe4/Test?node-id=14154-1795';
+  document.getElementById('input-token').value='<TOKEN>';
+  document.getElementById('input-figma-url').value='https://www.figma.com/design/u2LdiIVRUWermsjT6D0qe4/x?node-id=14154-1795';
   await window.app.connectView.handleConnect();      // 等 ~6-9s，state.fileData 會有
-  window.app.selectView.handleConvert();             // 等 ~13-15s（圖已快取），state.parsedTree 會有
+  // ⚠️ 選對節點再轉！要 8 畫面就選 CANVAS 14154:1795，不要用單一 instance：
+  window.app.state.selectedNodes = new Set(['14154:1795']);
+  await window.app.selectView.handleConvert();        // 等 ~13-15s，state.parsedTree.children 應為 8
   window.app.showView('view-editor');
-  // 切到某畫面： window.app.visualEditor.setScreen('popup__main__description')
+  await window.app.visualEditor.setScreen('popup__main__description');
   ```
 - 注意：每次改了原始碼要 **reload 頁面**（`window.location.href='http://localhost:<port>/'`）讓瀏覽器重抓 ES module，再重跑連接+轉換。
 
-### D. 下一步：使用者選擇用 **Claude in Chrome** 接續修「活動說明」疊字
-- 目前 `mcp__Claude_in_Chrome__list_connected_browsers` 回傳空陣列（**尚未連線**）。
-- 新 session 要做：請使用者在 Chrome 裝「Claude in Chrome」擴充、用同一帳號登入、開啟切版工具分頁並授權該分頁 → 再 `list_connected_browsers` → `select_browser` → 用 `computer`(screenshot) 實際看畫面、精準修「活動說明」標籤位置、看著驗證。
-- 若連不上，退而求其次走 B 節的「手動拖曳」。
+### D. ✅ 本次已完成；後續可選
+- description 疊字已修好（B 段）。**最終沒有用到 Claude in Chrome**——`preview_screenshot` 重試＋`preview_eval` DOM 量測＋figma 疊圖比對就足以精準定位與驗證。
+- 若日後要再驗：照 C 段寫法跑，重點看 `topGap/bottomGap ≥ 0`、`0 破圖`、`0 殘留溢出`。
 
-### E. 測試資料（同下方第 1 節）
-Token `<FIGMA_TOKEN_REDACTED>`、fileKey `u2LdiIVRUWermsjT6D0qe4`、node-id `14154:1795`（CANVAS「小遊戲」，含 8 畫面：首頁/index/6 個 popup__main__*）。**選節點只選葉節點或直接用 node-id 自動選**即可轉換。
+### E. 測試資料
+- **fileKey** `u2LdiIVRUWermsjT6D0qe4`（檔名：w197411 20260325_競技麻將2_網頁活動_快樂兒童節 (Copy)）。
+- **node-id 重要區別**：
+  - `14154:1795` = CANVAS「活動頁/小遊戲」→ 轉出**完整 8 畫面**（首頁/index/6 個 popup__main__*）。**要驗證全部就用這個。**
+  - `14154:3899` = 單一「首頁」instance（1400×788）→ 只轉出遊戲主畫面（13 圖）。使用者給的 URL 是這個，但**不含彈窗**。
+- Token 會輪替，向使用者要當前有效的。本次用的是 `<FIGMA_TOKEN_REDACTED>`。
 
 ---
 

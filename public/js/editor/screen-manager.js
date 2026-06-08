@@ -685,6 +685,37 @@ export class ScreenManager {
       }
     });
 
+    // ── Pathological flattened-image overflow (e.g. the 活動說明 popup's rules list) ──
+    // Some Figma "instance" frames flatten a tall, structured section into ONE image
+    // whose intrinsic height is LARGER than the flex slot Figma sized for the original
+    // (un-flattened) content. That image's flex parent centres the overflow
+    // (align-items:center), so the picture spills equally above AND below its slot and
+    // collides with the section headers (h3) stacked before/after it in the column —
+    // e.g. 「活動說明」overlaps the list's first line and 「獎品內容:」its last line.
+    // Fix: grow every ancestor the image overflows up to (but not including) the tall
+    // stacking column, and top-align them, so the column reflows and the neighbouring
+    // headers separate cleanly. Self-targeting (only fires when an image is genuinely
+    // taller than its flex parent) and idempotent (after the grow, image == parent
+    // height, so a re-run no longer matches the overflow test).
+    doc.querySelectorAll('img').forEach(img => {
+      const parent = img.parentElement;
+      if (!parent) return;
+      const win = parent.ownerDocument.defaultView || window;
+      const parentIsFlex = win.getComputedStyle(parent).display.includes('flex');
+      const imgH = img.offsetHeight;
+      if (!parentIsFlex || imgH <= parent.offsetHeight + 12) return; // image fits its slot — leave it
+      // Walk up, growing each ancestor the image still overflows, until we reach an
+      // ancestor already tall enough to contain it (the section's stacking column).
+      let node = parent;
+      while (node && node.offsetHeight < imgH - 1) {
+        node.style.setProperty('height', imgH + 'px', 'important');
+        node.style.setProperty('min-height', imgH + 'px', 'important');
+        node.style.setProperty('flex-shrink', '0', 'important');
+        node.style.setProperty('align-items', 'flex-start', 'important');
+        node = node.parentElement;
+      }
+    });
+
     if (config.onAfterFix) {
       config.onAfterFix(doc);
     }
