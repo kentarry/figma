@@ -1101,56 +1101,32 @@ $(document).ready(function() {
       if (LayerPicker.isEditorElement(el)) return;
       if (el === iframeDoc.body || el === iframeDoc.documentElement) return;
 
-      // ── Skip interactive elements in edit mode so click handlers still fire ──
-      // Check if the clicked element (or any ancestor) has a _directHandler flag
-      // set by _attachDirectHandlers, or is an interactive form element
-      const isInteractive = (() => {
-        let node = el;
-        for (let i = 0; i < 8 && node && node !== iframeDoc.body; i++) {
-          // _directHandler nav buttons (e.g. the gift/shop box) are no-ops in edit
-          // mode for generic projects — their click handler early-returns — so they
-          // must NOT block dragging. Only WorldCup popups need to stay live here.
-          if (node._directHandler && this.isWorldCup) return true;
-          // Check for interactive CSS classes (local mode buttons)
-          const cls = typeof node.className === 'string' ? node.className.toLowerCase() : '';
-          if (cls.includes('btn_bet') || cls.includes('btn-reduce') || cls.includes('btn-add') ||
-              cls.includes('btn_close') || cls.includes('btn__question') || cls.includes('btn__record') ||
-              cls.includes('betbox__betbtn')) return true;
-          node = node.parentElement;
-        }
-        // Also check if it's a form input element
-        const tag = el.tagName.toLowerCase();
-        if (tag === 'input' || tag === 'button' || tag === 'select' || tag === 'textarea') return true;
-        return false;
-      })();
-
-      if (isInteractive) {
-        // Let the click event fire naturally for interactive elements
-        // Still select the element for property display without starting drag
+      // Keep real form fields usable for typing; everything else (images, containers
+      // AND buttons) is selectable and draggable in edit mode — nothing is locked.
+      const tag = el.tagName ? el.tagName.toLowerCase() : '';
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') {
         this.selectElement(el);
         return;
       }
 
       e.preventDefault();
 
-      // Check if we clicked the already selected element or one of its child elements.
-      if (this.selectedElement) {
-        if (this.selectedElement === el || this.selectedElement.contains(el)) {
-          // Always keep the current selection and start drag when clicking inside it
-          this._dragManager.activeScope = this.activeScope;
-          this._dragManager.startDrag(this.selectedElement, e, iframeDoc, () => this._saveUndoState());
-          return;
-        }
+      // ── Press-and-drag in ONE gesture ──
+      // Select the target AND arm a drag immediately. drag-manager only actually
+      // moves once the mouse passes a 5px threshold, so a plain click just selects
+      // (no accidental nudge). This makes every object draggable on first press —
+      // previously you had to click to select then press again to drag, and buttons
+      // couldn't be moved at all.
+      let target = el;
+      if (this.selectedElement && (this.selectedElement === el || this.selectedElement.contains(el))) {
+        target = this.selectedElement; // drag the whole selected object, not a child
+      } else if (el.closest && el.closest('[data-editor-selected]')) {
+        target = el.closest('[data-editor-selected]');
       }
 
-      if (el.hasAttribute('data-editor-selected') || el.closest('[data-editor-selected]')) {
-        const dragTarget = el.hasAttribute('data-editor-selected') ? el : el.closest('[data-editor-selected]');
-        this._dragManager.activeScope = this.activeScope;
-        this._dragManager.startDrag(dragTarget, e, iframeDoc, () => this._saveUndoState());
-        return;
-      }
-
-      this.selectElement(el);
+      this.selectElement(target);
+      this._dragManager.activeScope = this.activeScope;
+      this._dragManager.startDrag(target, e, iframeDoc, () => this._saveUndoState());
     });
 
     // ── Click navigation (works in BOTH edit and browse mode) ──
