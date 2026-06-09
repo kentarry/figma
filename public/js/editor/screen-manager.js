@@ -716,6 +716,49 @@ export class ScreenManager {
       }
     });
 
+    // ── Carousel "next slide" peek (e.g. the 最大獎 prize swiper) ──
+    // A Figma carousel ("swiper-wrapper") lays its slides in a horizontal strip.
+    // Two things clip that strip to EXACTLY the first slide: our filmstrip pass in
+    // app.js (_applyAbsolutePositions) and the bundled swiper-bundle.css `.swiper`
+    // rule. But Figma does NOT clip the inner window — those wrappers have
+    // clipsContent:false — it lets the next slide PEEK out, bounded only by the
+    // OUTER panel's clip (game__award has clipsContent:true → clips at its right
+    // edge). So the 超商禮券卡 ($1000/7-11) edge shows between the panel and the
+    // bear in Figma, but the slice cut it off at the window edge.
+    //   Fix: when a horizontal filmstrip sits inside a WIDER clipping ancestor,
+    // delegate the clip outward — unclip the filmstrip and every same-width
+    // clipping wrapper up to (but not including) that wider ancestor. The wider
+    // ancestor then reproduces the exact Figma peek; later slides (slide3/4) still
+    // fall outside it and stay hidden, so nothing leaks onto the scene.
+    //   Targeted: only fires for a strip whose 2nd+ child starts at/after the
+    // window's right edge (a real carousel), and only when a clipping ancestor at
+    // most ~3× the window width exists (a panel, never a full-screen container, so
+    // real Swiper-driven betpage carousels inside large frames are left alone).
+    doc.querySelectorAll('[data-figma-name]').forEach(strip => {
+      const win = strip.ownerDocument.defaultView || window;
+      const cs = win.getComputedStyle(strip);
+      if (cs.overflowX !== 'hidden' && cs.overflowX !== 'clip') return;
+      const kids = [...strip.children].filter(c => win.getComputedStyle(c).position === 'absolute');
+      if (kids.length < 2) return;
+      const stripW = strip.clientWidth;
+      if (stripW <= 0) return;
+      // A horizontal strip: at least one later slide begins at/after the window edge.
+      if (!kids.some(c => c.offsetLeft >= stripW - 2)) return;
+      // Find a clipping ancestor wider than the window — it sets the natural peek bound.
+      let anc = strip.parentElement, bound = null;
+      const chain = [];
+      while (anc && anc !== doc.body && !anc.hasAttribute('data-screen')) {
+        const ac = win.getComputedStyle(anc);
+        const clips = ac.overflowX === 'hidden' || ac.overflowX === 'clip';
+        if (clips && anc.clientWidth > stripW + 2 && anc.clientWidth <= stripW * 3) { bound = anc; break; }
+        chain.push(anc);
+        anc = anc.parentElement;
+      }
+      if (!bound) return; // no tight wider clip → keep the strip's own clip (don't spill)
+      strip.style.setProperty('overflow', 'visible', 'important');
+      chain.forEach(w => w.style.setProperty('overflow', 'visible', 'important'));
+    });
+
     if (config.onAfterFix) {
       config.onAfterFix(doc);
     }
