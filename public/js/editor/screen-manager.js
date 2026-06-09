@@ -19,6 +19,14 @@ export class ScreenManager {
 
     /** Callback fired after a screen change completes */
     this.onScreenChange = null;
+
+    /**
+     * The currently focused screen's geometry, captured by setScreenFigma so a
+     * later reapplyFocus() (after a manual zoom) can re-assert the focus translate
+     * WITHOUT resetting the user's zoom. Null when no single screen is focused
+     * (e.g. __all__ mode), so reapplyFocus() is a no-op there.
+     */
+    this._activeFocus = null;
   }
 
   /**
@@ -146,6 +154,11 @@ export class ScreenManager {
     // starts from a clean slate (prevents a prior focus's zeroed left/top or
     // hidden siblings from leaking into the new screen).
     this._restoreScreenOverrides();
+
+    // Clear any prior focus geometry; it's re-captured below only when a single
+    // screen is actually focused. Leaving it null for __all__/unfocused states
+    // makes reapplyFocus() a safe no-op there.
+    this._activeFocus = null;
 
     // Save original root dimensions on first use
     if (!rootEl._origWidth) {
@@ -452,6 +465,9 @@ export class ScreenManager {
         rootEl.style.transform = `translate(${-offsetX}px, ${-offsetY}px)`;
         rootEl.style.transformOrigin = 'top left';
 
+        // Remember this focus so a manual zoom can re-assert it (see reapplyFocus).
+        this._activeFocus = { rootEl, offsetX, offsetY, childWidth, childHeight };
+
         if (childWidth > 0 && childHeight > 0) {
           const container = document.getElementById('preview-frame-container');
 
@@ -514,6 +530,38 @@ export class ScreenManager {
           this._switchTimers.push(setTimeout(reassertTransform, 550));    // extra safety
         }
       }
+    }
+  }
+
+  /**
+   * Re-assert ONLY the active screen-focus translate + frame size, preserving
+   * the caller's CURRENT zoom (unlike setScreenFigma's reassert, which also
+   * re-fits/zooms).
+   *
+   * Why this exists: a manual editor zoom changes the iframe's rendered size,
+   * which lets the generated page's injected RWD "scale-to-fit" script (doScale)
+   * fire on the resize and overwrite our focus — it resets the root to
+   * `transform: scale(1)` + full design height, dropping the focused screen far
+   * below the viewport (the "縮放就變黑視窗" symptom). doScale runs async on the
+   * resize, so the zoom path calls this just after to make the focus stick.
+   *
+   * Deliberately does NOT touch the <iframe> element's own width/height (that
+   * would trigger another doScale) and does NOT change zoom.
+   */
+  reapplyFocus() {
+    const f = this._activeFocus;
+    if (!f || !f.rootEl) return;
+    const { rootEl, offsetX, offsetY, childWidth, childHeight } = f;
+    if (!(childWidth > 0 && childHeight > 0)) return;
+    rootEl.style.width = `${childWidth}px`;
+    rootEl.style.height = `${childHeight}px`;
+    rootEl.style.transform = `translate(${-offsetX}px, ${-offsetY}px)`;
+    rootEl.style.transformOrigin = 'top left';
+    const container = document.getElementById('preview-frame-container');
+    if (container) {
+      container.style.width = `${childWidth}px`;
+      container.style.height = `${childHeight}px`;
+      container.style.overflow = 'hidden';
     }
   }
 

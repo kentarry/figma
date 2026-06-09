@@ -2465,6 +2465,18 @@ $(document).ready(function() {
     if (zoomLabel) {
       zoomLabel.textContent = `${level}%`;
     }
+
+    // Changing the zoom resizes the iframe's rendered box, which lets the
+    // generated page's injected RWD "scale-to-fit" script (doScale) fire on the
+    // resize and clobber our per-screen focus translate — the focused screen
+    // then drops off-viewport and the preview goes black ("放大縮小就變黑視窗").
+    // doScale runs async on the resize event, so re-assert the focus just after
+    // it (rAF + short timers) to make the focus stick at the new zoom.
+    if (this._screenManager && this._screenManager.reapplyFocus) {
+      requestAnimationFrame(() => this._screenManager.reapplyFocus());
+      setTimeout(() => this._screenManager.reapplyFocus(), 60);
+      setTimeout(() => this._screenManager.reapplyFocus(), 220);
+    }
   }
 
 
