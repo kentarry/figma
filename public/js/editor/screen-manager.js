@@ -680,6 +680,14 @@ export class ScreenManager {
         el.style.zIndex = '200';
         el.style.background = 'rgba(0, 0, 0, 0.8)';
         el.style.backgroundColor = 'rgba(0, 0, 0, 0.8)';
+        // Make the dim a real modal backdrop that CAPTURES clicks (pointer-events:auto).
+        // Otherwise it is excluded from elementsFromPoint and a click on the dimmed game
+        // falls straight through to the game buttons behind it (交付/說明/紀錄) — so
+        // clicking the dialog body or any margin would wrongly switch popups
+        // (說明 → 交付). With the backdrop catching them, the game stays non-interactive
+        // while a popup is open; the dialog and its controls sit ABOVE it (z:201) and
+        // keep working.
+        el.style.pointerEvents = 'auto';
         const sibs = el.parentElement ? Array.from(el.parentElement.children) : [];
         const di = sibs.indexOf(el);
         for (let i = di + 1; i < sibs.length; i++) {

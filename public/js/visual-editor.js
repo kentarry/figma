@@ -1136,6 +1136,15 @@ $(document).ready(function() {
         stageMenu.style.display = 'none';
       }
 
+      // For 公版 (non-WorldCup) projects the modern path above — per-button onGenericBtn
+      // handlers plus _resolvePopupNav — fully covers button→popup navigation. The legacy
+      // name-pattern deep-detect below is WorldCup-specific and, on a 公版 popup, FALSE-
+      // matches the dialog's own content: the 活動說明 dialog body contains "說明", so a
+      // click anywhere on it fired the 說明 handler and jumped to the (mis-mapped) question
+      // popup — that is the "click 說明 body → switches to 交付" bug. Nothing below applies
+      // to 公版, so stop here: a body click on a popup should do nothing.
+      if (!this.isWorldCup) return;
+
       // ── Deep click detection using elementsFromPoint ──
       // Figma exports sometimes layer decorative elements (亮, win, etc.) on top of
       // interactive buttons, blocking normal click detection. Use elementsFromPoint
@@ -2625,6 +2634,15 @@ $(document).ready(function() {
       if (el.tagName === 'BUTTON' || el.tagName === 'A' ||
           /(^|[_-])btn([_-]|$)|button/.test(nm) || /btn[_-]/.test(cn) ||
           /close|cancel|取消|關閉/.test(nm)) { raw = nm || cn; break; }
+      // The scan deliberately looks PAST small decorative overlays (亮/win …) layered
+      // on a button. But it must NOT look past the popup's own dim backdrop: when a
+      // popup is open, that backdrop covers the whole game, and the game buttons behind
+      // it (交付/說明/紀錄) are NOT clickable. Without this, clicking the dialog body —
+      // anywhere except the dialog's own controls, which sit ABOVE the backdrop — would
+      // resolve to whatever game button happens to be behind and wrongly switch popups
+      // (e.g. 說明 dialog → 交付). Stop at the backdrop so a body click resolves to
+      // nothing (null) and the popup stays put.
+      if (/popup--bg|遮罩|backdrop|dim\b|overlay/.test(nm) || /popup--bg/.test(cn)) break;
     }
     return this._navByButtonName(raw);
   }
