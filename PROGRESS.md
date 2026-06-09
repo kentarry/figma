@@ -5,6 +5,63 @@
 
 ---
 
+## ⭐⭐ 最新交接（2026-06-09，請新 session 先讀「這段」，再讀下面 2026-06-08 段）
+
+> 這次 session 做了「首頁/8 畫面與 figma 1:1 比對微調」＋「2 個互動 bug」。**全部 6 個 commit 已在 main**（`1503312`→`782b49a`），working tree 乾淨（只剩 scratch/ 未追蹤的舊比對圖）。
+
+### A. 本次 session 已修好並驗證的問題（都在 main）
+| # | 問題 | commit | 改的檔案 / 重點 |
+|---|------|--------|------|
+| 1 | 首頁「最大獎」輪播**下一張獎品沒露出**（figma 露出綠色超商禮券卡 $1000/7-11，切版被裁掉） | `1503312` | `editor/screen-manager.js` `fixFigmaOverlays` 末段：水平 filmstrip 若在「更寬且會裁切的祖先」內，解除其自身與同寬中間 wrapper 的 overflow，交由外層（game__award，x=421）裁切→自然露出 peek |
+| 2 | 6 個 popup **背景沒暗化**（遮罩被前人改成全透明，露出整片亮遊戲；prize_big/prize_choose 最明顯） | `12dd11f` | `screen-manager.js` popup--bg 區塊：還原 figma 的 `rgba(0,0,0,0.8)` 黑遮罩（量測背景被暗到 ~20% 亮度），並把遮罩之後的彈窗內容兄弟抬到 z:201（遮罩 z:200） |
+| 3 | **description 底部獎勵/機率表頭看不到**（5191px 對話框被拆解後重排得太高，把表推到 788 折線下） | `cf85f50` | `select-view.js`（convert 時補抓「比畫面高 1.5×」的 instance 攤平圖，scale 1）＋ `app.js` `_applyImageUrls`（把這種高對話框當**原子攤平圖**，不拆解） |
+| 4 | **互動式預覽全黑** | `ca742e8` | `interactive-runtime.js` `fit()`：`root.style.transform='none'`（不是 `''`）。因為 getModifiedCode 把編輯器聚焦位移 `.小遊戲{transform:translate(0,-3552px)}` 烤進 CSS，清空 inline 反而讓 CSS 規則生效→整頁移出畫面 |
+| 5 | 瀏覽導覽硬化（防 undo/redo 累積 click 監聽器→雙重導航） | `5c95914` | `visual-editor.js`：`_setupInteractions` 每個 document 只綁一次（守衛旗標）；nav 用 `stopImmediatePropagation` |
+| 6 | **點說明彈窗本體（X 以外）→ 誤切到「交付」** | `782b49a` | 3 條路徑一起堵（見下 C 段，這是本次最棘手的） |
+
+### B. 與 figma 的最終一致度（用「重建 DOM 合成 vs figma 匯出圖」逐 50px tile 比對，avgD 0–255）
+- 首頁 / index：座標逐一吻合（0 缺 0 偏移）。
+- 6 popup avgD：change 1、record 5、**description 48→2**、prize 1、**prize_big 239→3**、**prize_choose 218→2**。
+- 殘留 avgD 1–5 = 文字抗鋸齒/重建邊緣的次像素雜訊，視覺像素一致。
+
+### C. ⚠️ 最棘手的 bug #6（點彈窗本體誤切換）根因與三段修法
+- 真因：瀏覽模式 click handler（`visual-editor.js` 約 1083 起）在現代 nav（`_resolvePopupNav` + per-button `onGenericBtn`）之後，**還會跑一段 world-cup 風格的「名稱樣式深度偵測」**（約 1160–1480）。其中「說明」偵測器（約 1452）**沒有 `isWorldCup` 守衛**，會收集祖先名稱鏈，只要含「說明」就 `_showQuestionPopup`。對話框 `活動說明` 名稱含「說明」→ 命中 → 跳到 `resolvedScreenNames.question`，而那個被**錯誤對應成 `popup__main__change`（交付）**。
+- 還有兩條輔助路徑：遮罩原本 `pointer-events:none`（被 elementsFromPoint 排除）→ 點擊穿透到後面遊戲按鈕；`_resolvePopupNav` 會掃到遮罩後的按鈕。
+- 三段修法（都在 `782b49a`）：
+  1. `screen-manager.js` popup--bg：`el.style.pointerEvents='auto'`（遮罩變 modal backdrop，攔截點擊）。
+  2. `visual-editor.js` `_resolvePopupNav`：掃描 elementsFromPoint 時，遇到名稱含 `popup--bg|遮罩|backdrop|dim|overlay` 就 `break`（不看遮罩後面）。
+  3. `visual-editor.js` click handler：現代 nav 與 stage-dropdown 關閉之後，`if (!this.isWorldCup) return;`（公版不跑舊偵測器）。
+- ⚠️ 已知但**未修**的小問題：`resolvedScreenNames.question` 被對應成 `popup__main__change`（應是 description）。本次用「公版直接 return」繞過，沒用到它，所以沒影響；但若日後 worldcup 路徑要用，這個對應要修（在 `ScreenManager` 的動態畫面名稱解析）。
+
+### D. 🔧 給新 session 的可靠驗證寫法（重要！本次大量用到）
+- **環境不穩**：`node server.js` 偶爾自己停（要 `preview_start` 重啟，port 會變）；`preview_screenshot` 對 srcdoc iframe 常抓到**舊幀/黑幀**（重試或改用 DOM 量測）。所以**最可靠是 `preview_eval` 讀 DOM 數值**。
+- **驅動轉換流程**（reload 後重抓 ES module 必跑）：
+  ```js
+  document.getElementById('input-token').value='<FIGMA_TOKEN>';
+  document.getElementById('input-figma-url').value='https://www.figma.com/design/u2LdiIVRUWermsjT6D0qe4/x?node-id=14154-1795';
+  await window.app.connectView.handleConnect();              // ~6-9s
+  window.app.state.selectedNodes=new Set(['14154:1795']);    // CANVAS=8 畫面（不要用單一 instance 14154:3899）
+  await window.app.selectView.handleConvert();               // ~15-25s（reload 後較久）
+  window.app.showView('view-editor');
+  await window.app.visualEditor.setScreen('首頁');
+  ```
+  整段在一個 eval 內 `await` 會逾時（30s）——改成 promise 鏈 + `window.__step` 標記，外面用 `sleep` 再輪詢。
+- **figma vs 切版「目視比對」用的技巧**（不靠不穩的截圖）：
+  1. 抓 figma 匯出圖：`window.app.editorView.figmaApi.getImages(fileKey, nodeId, 'png', 1)` → `getImageProxyUrl` → `curl` 存檔。
+  2. 重建切版合成：在 iframe 內遞迴走訪 `[data-screen]`，把每個 `<img>`／背景圖／背景色按 rect 與 CSS overflow 裁切畫到 canvas（注意 z-order≈DOM order）。
+  3. 兩張畫到同尺寸 canvas，逐 50px tile 算 RGB 差，avgD>55 算差異格。
+  4. 大圖傳出會超 token，會自動存到 tool-results 檔；用 `python -c "import base64..."` 解碼後 `Read`。
+- **互動 bug 驗證**：用 `new MouseEvent('mousedown'/'mouseup'/'click', {clientX,clientY,...})` 在 `idoc.elementFromPoint()` 上派發**完整序列**；用 setScreen spy（包一次就好，別重複包→會累積假計數）查導航次數/堆疊。
+- **測試資料**：fileKey `u2LdiIVRUWermsjT6D0qe4`；Token 會輪替，向使用者要；CANVAS node `14154:1795`（8 畫面：首頁/index/6 popup）。8 個 popup figma node id：change `14154:3901`、record `3915`、description `3928`、prize `3940`、prize_big `3953`、prize_choose `3966`；description 對話框 instance `14154:3939`（5191px 攤平）。
+
+### E. 目前可繼續/待辦（可選）
+- bug #6 的 `resolvedScreenNames.question` 誤對應 change（D/C 段）——目前繞過，未根治。
+- 互動式預覽：可考慮在 getModifiedCode/匯出時就把編輯器聚焦 transform 清掉（目前靠 runtime `transform:none` 蓋過，已夠用）。
+- popup 背景隔離：本次把遮罩設 `pointer-events:auto` 當 backdrop，**edit 模式**下要選遮罩後的遊戲元素得改用左側圖層樹（合理取捨）。
+- description 以外的高對話框若日後出現，會自動套「攤平」邏輯（>1.5× 畫面高 + 有自己匯出圖）。
+
+---
+
 ## ⭐ 最新交接（2026-06-08，請新 session 先讀這段）
 
 > **2026-06-08 補記（最新）**：description 疊字**已修好並驗證**（見 A 表 #9、B 段）。
