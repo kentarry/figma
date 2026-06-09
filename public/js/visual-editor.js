@@ -1005,6 +1005,16 @@ $(document).ready(function() {
     const iframeDoc = this._getDoc();
     if (!iframeDoc) return;
 
+    // Bind the document-level delegated listeners ONCE per document. undo()/redo()
+    // call this again after replacing body.innerHTML, but the document (and its
+    // listeners) persist — re-binding would stack a SECOND click handler, so one ?
+    // click could navigate twice: handler A opens 說明 and re-renders, then handler B
+    // re-resolves the SAME pointer position against the now-description screen and
+    // opens whatever sits there (支付). Delegated handlers read e.target, so they keep
+    // working on the new elements without re-binding.
+    if (iframeDoc.__interactionsBound) return;
+    iframeDoc.__interactionsBound = true;
+
     // ── Hover highlight ──
     iframeDoc.addEventListener('mouseover', (e) => {
       if (!this.editMode) return;
@@ -1111,7 +1121,10 @@ $(document).ready(function() {
         const navTarget = this._resolvePopupNav(e, iframeDoc);
         if (navTarget) {
           e.preventDefault();
-          e.stopPropagation();
+          // stopImmediate (not just stopPropagation): defends against any other click
+          // handler on this same document re-resolving the pointer after setScreen has
+          // re-rendered — which would open a second, wrong popup (說明 → 支付).
+          e.stopImmediatePropagation();
           this.setScreen(navTarget);
           return;
         }
