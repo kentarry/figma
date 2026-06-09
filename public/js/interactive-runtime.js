@@ -196,7 +196,11 @@ export function interactiveRuntimeMarkup() {
       var sc = Math.min(vw / W, vh / H);
       if (sc > 1) sc = 1;
       if (supportsZoom) {
-        root.style.transform = '';
+        // 'none' (not '') so an INLINE override beats any leftover transform RULE in
+        // the exported CSS — getModifiedCode bakes the editor's per-screen focus
+        // translate (e.g. translate(0,-3552px) for a popup) into the .root rule, which
+        // an empty inline value would expose and shove the whole page off-screen (black).
+        root.style.transform = 'none';
         root.style.position = 'relative';
         root.style.zoom = sc;
       } else {
