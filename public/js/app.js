@@ -427,7 +427,7 @@ class App {
     return out;
   }
 
-  _applyImageUrls(node, imageUrls, _stats, ancestorImaged = false, isTopScreen = false) {
+  _applyImageUrls(node, imageUrls, _stats, ancestorImaged = false, isTopScreen = false, screenHeight = 0) {
     if (!node || !imageUrls) return;
     // Track stats on the first (root) call only
     const isRoot = !_stats;
@@ -518,7 +518,19 @@ class App {
       // worth painting itself (e.g. the whole reward table, a single background).
       const childHasSlice = Array.isArray(node.children) &&
         node.children.some(c => this._subtreeHasSlice(c, imageUrls));
-      const isLayoutContainer = isRoot || isTopScreen || isContainerType || childHasSlice;
+      // A popup dialog INSTANCE far taller than its screen frame (e.g. the 5191px
+      // 活動說明 inside a 788px popup) is atomic in Figma's render — Figma flattens it
+      // and the frame clips to the top. Decomposing it re-lays its content out taller
+      // than Figma, pushing the lower rows (the prize table) below the clipped fold. So
+      // when such an instance has its own flat render, paint it as ONE atomic image
+      // (matches Figma 1:1) instead of treating it as a layout container. (Its flat
+      // render is fetched in the convert flow — convert-nodes doesn't export it.)
+      const isTallScrollableInstance = node.type === 'INSTANCE' &&
+        node.id && imageUrls[node.id] &&
+        screenHeight > 0 && node.bounds &&
+        node.bounds.height > screenHeight * 1.5;
+      const isLayoutContainer = !isTallScrollableInstance &&
+        (isRoot || isTopScreen || isContainerType || childHasSlice);
 
       if (isLayoutContainer) {
         // Mark so downstream (e.g. the root-frame background in handleConvert) does
@@ -662,8 +674,11 @@ class App {
         // Children of a CANVAS/DOCUMENT root are top-level screens — never flatten
         // them into a single screenshot; let their own assets slice through.
         const childrenAreTopScreens = node.type === 'CANVAS' || node.type === 'DOCUMENT';
+        // Carry the enclosing screen's height down so a tall scrollable dialog instance
+        // can be detected relative to its frame.
+        const childScreenHeight = (_isScreen && node.bounds) ? node.bounds.height : screenHeight;
         for (const child of node.children) {
-          this._applyImageUrls(child, imageUrls, _stats, ancestorImaged || appliedImage, childrenAreTopScreens);
+          this._applyImageUrls(child, imageUrls, _stats, ancestorImaged || appliedImage, childrenAreTopScreens, childScreenHeight);
         }
       }
     } catch (err) {

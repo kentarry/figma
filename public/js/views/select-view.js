@@ -633,6 +633,47 @@ export class SelectView {
         }
       }
 
+      // Tall scrollable popup dialogs (e.g. the 5191px 活動說明 inside its 788px popup
+      // frame) are atomic in Figma's render but carry no image fill, so convert-nodes
+      // never exports them — and the slicer would otherwise decompose them and re-lay
+      // the content out taller than Figma, pushing the lower rows (the prize table) past
+      // the clipped fold. Fetch a flat render for each so _applyImageUrls can paint it as
+      // one atomic image that matches Figma 1:1. Render at scale 1: these are very tall
+      // and exceed Figma's 2× image-size limit.
+      if ((firstTree.type === 'CANVAS' || firstTree.type === 'DOCUMENT') &&
+          Array.isArray(firstTree.children)) {
+        convertData.images = convertData.images || {};
+        const tallIds = [];
+        const findTallDialogs = (n, screenH) => {
+          if (!n) return;
+          const h = n.bounds && n.bounds.height;
+          if (n.type === 'INSTANCE' && h && screenH && h > screenH * 1.5 &&
+              !convertData.images[n.id] && Array.isArray(n.children) && n.children.length) {
+            tallIds.push(n.id);
+            return; // atomic — its subtree is flattened into this one render
+          }
+          (n.children || []).forEach(c => findTallDialogs(c, screenH));
+        };
+        firstTree.children.forEach(scr => {
+          const sh = scr.bounds && scr.bounds.height;
+          (scr.children || []).forEach(c => findTallDialogs(c, sh));
+        });
+        if (tallIds.length) {
+          try {
+            const res = await this.figmaApi.getImages(this.app.state.fileKey, tallIds, 'png', 1);
+            if (res && res.images) {
+              let added = 0;
+              for (const [id, url] of Object.entries(res.images)) {
+                if (url) { convertData.images[id] = url; added++; }
+              }
+              console.log(`[Convert] fetched ${added} tall popup-dialog renders`);
+            }
+          } catch (err) {
+            console.warn('[Convert] tall dialog render fetch failed:', err.message);
+          }
+        }
+      }
+
       // Apply image URLs from the convert-nodes response
       if (convertData.images) {
         const imgCount = Object.keys(convertData.images).length;
