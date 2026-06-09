@@ -666,15 +666,25 @@ export class ScreenManager {
       // an open popup dialog. It only paints when its popup screen is active, so a
       // high z-index here is harmless on non-popup screens.
       if (fnameLower.includes('popup--bg')) {
+        // Figma dims the game behind a popup using THIS overlay's own 0.8 black fill
+        // — the game shows at ~20% brightness (measured against the Figma export),
+        // not transparent and not pure black. An earlier pass forced it transparent,
+        // which exposed the full-bright game UI (the right prize panel / character
+        // bubble) in the margins of SMALL dialogs like 大獎獲得 / prize_choose,
+        // diverging from Figma. Restore the dim and fix the stacking instead: the
+        // overlay stays above the game and the promoted game buttons (z:200), and the
+        // popup content — every sibling Figma stacks AFTER the overlay — is lifted
+        // above it (z:201) so the dialog paints bright over the dimmed game. (When the
+        // dialog is a CHILD of the overlay it already sits above this background, so
+        // only the sibling case needs lifting.)
         el.style.zIndex = '200';
-        // Figma renders these popups over the BRIGHT game (the dialog fills most
-        // of the frame; the game shows at the margins). The figma source carries a
-        // 0.8 black fill on this overlay, but the comp doesn't darken to black —
-        // and at z:200 over the game that fill blacks out every margin around a
-        // smaller dialog. Make the wrapper transparent so the game shows behind,
-        // matching the figma render. The dialog (its child) still paints on top.
-        el.style.backgroundColor = 'transparent';
-        el.style.background = 'transparent';
+        el.style.background = 'rgba(0, 0, 0, 0.8)';
+        el.style.backgroundColor = 'rgba(0, 0, 0, 0.8)';
+        const sibs = el.parentElement ? Array.from(el.parentElement.children) : [];
+        const di = sibs.indexOf(el);
+        for (let i = di + 1; i < sibs.length; i++) {
+          if (sibs[i].nodeType === 1) sibs[i].style.zIndex = '201';
+        }
       }
 
       // Small elements (likely buttons/icons) that aren't decorative get pointer-events auto
