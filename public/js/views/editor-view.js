@@ -269,8 +269,13 @@ export class EditorView {
           const imageFiles = [];
           const processedUrls = new Set();
 
-          // Match <img src="..."> references
-          const imgSrcRegex = /<img[^>]+src=["']([^"']+)["']/gi;
+          // Match <img src="..."> references.
+          // NOTE: require whitespace before `src` (\ssrc=) so we capture the real
+          // src ATTRIBUTE, not the `this.src='data:image/gif…'` inside the img's
+          // onerror handler. With a plain `src=`, the greedy [^>]+ backtracks to
+          // that onerror data-URI, so the real /api/figma/image-proxy URL was
+          // never collected/bundled → exported <img>s 404 standalone (#333 boxes).
+          const imgSrcRegex = /<img[^>]*?\ssrc=["']([^"']+)["']/gi;
           let match;
           while ((match = imgSrcRegex.exec(htmlContent)) !== null) {
             const src = match[1];
@@ -1135,8 +1140,12 @@ export class EditorView {
       });
     }
 
-    // Scan HTML for img tags
-    const imgSrcRegex = /<img[^>]+src=["']([^"']+)["']/gi;
+    // Scan HTML for img tags.
+    // Require whitespace before `src` (\ssrc=) so we match the real src ATTRIBUTE,
+    // not the `this.src='data:image/gif…'` inside the onerror handler (a plain
+    // `src=` greedily backtracks to that data-URI, so figma <img> URLs were never
+    // bundled and 404'd standalone). See the matching note in the ZIP export above.
+    const imgSrcRegex = /<img[^>]*?\ssrc=["']([^"']+)["']/gi;
     let match;
     while ((match = imgSrcRegex.exec(htmlContent)) !== null) {
       const src = match[1];

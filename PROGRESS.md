@@ -7,7 +7,7 @@
 
 ## ⭐⭐⭐ 最新交接（2026-06-09 下午場，請新 session 先讀「這段」，再往下讀）
 
-> 這次 session 做了：(A) 查證「首頁/交付左上角計數器」與 figma 的差異 → **結論是切版正確、無需改**；(B) 修好一個**真 bug：編輯器一放大縮小就變黑視窗**。
+> 這次 session 做了：(A) 查證「首頁/交付左上角計數器」與 figma 的差異 → **結論是切版正確、無需改**；(B) 修好**真 bug：編輯器一放大縮小就變黑視窗**；(C) 修好**真 bug：下載的 HTML 主畫面圖片全失效（#333 空框）**。B、C 兩個 commit 在分支 `fix/editor-zoom-black-screen`（未 push）。
 
 ### A. 計數器「些許差異」查證 → 切版其實一致（沒改任何程式）
 - 使用者反映首頁、交付左上角「000000」計數器與 figma 有差異（模糊/大小不對）。
@@ -31,7 +31,14 @@
   - `__all__` 不受影響。
 - ⚠️ **要重載+重連+重轉才會載到新程式碼**（改 ES module 後的慣例）。
 
-### C. 測試資料（同前）
+### C. 🔴 真 bug 修好：下載的 HTML 主畫面圖片全失效（#333 空框）
+- **症狀**：下載 HTML 獨立開啟，figma 圖（背景/角色/卡片）全變成深灰空框，只剩 CSS 按鈕（交付/MIN/MAX/確認/取消）正常。深灰空框 = `<img onerror>` 的 `#333` fallback（`code-generator.js` 約第 124 行）→ 圖片載入失敗。
+- **根因**：ZIP 下載的 `collectImages`（`public/js/views/editor-view.js`，**兩處**：約第 273、1139 行）用 **貪婪 regex** `/<img[^>]+src=["']([^"']+)["']/gi` 掃圖。但每個 `<img>` 的 `onerror` 屬性裡含 `this.src='data:image/gif;base64,…'`，貪婪的 `[^>]+` 會回溯抓到那個 **onerror 裡的 `src='data:…'`**，而不是真正的 `src` 屬性 → figma `<img>` 圖**從沒被抓下來打包**，`rewriteImagePaths` 也沒改它的路徑 → 匯出 HTML 保留 `/api/figma/image-proxy` 相對網址 → 獨立開啟 404 → onerror → #333。（CSS `background-image` 那 47 張另用別的 regex，所以有打包，這也解釋了為何只有部分元素正常。）
+- **修法**：兩處 regex 改成 `/<img[^>]*?\ssrc=["']([^"']+)["']/gi` —— **要求 `src` 前有空白**（`\ssrc=`），就只會match真正的 `src` 屬性，不會match `this.src`（前面是 `.`）。
+- **驗證**：修後重轉，模擬匯出 → 收集到 **149 張** `<img>` figma 圖（修前 0）、抽樣 fetch 全 200 OK、rewrite 後 `<img src>` 殘留 proxy = **0**；用 runtime 渲染獨立匯出 → **150 張圖全載入、active 畫面=首頁、版面正常**。
+- ⚠️ 附帶確認：編輯器聚焦樣式（`.小遊戲` 的 `transform:translate(-888)` / `height:788`）會被 CodeSync merge 進匯出 CSS，但**匯出 runtime（`interactiveRuntimeMarkup`）會覆蓋**（強制各畫面 `position:absolute;left:0;top:0`、只顯示 active、`fit()` 設 `transform:none`、root 尺寸設成主畫面 W×H）→ **不影響匯出版面**，無需處理。`stripEditorChrome` 也會移除編輯器注入的 `doScale` 腳本。
+
+### D. 測試資料（同前）
 - Token 會輪替，向使用者要；fileKey `u2LdiIVRUWermsjT6D0qe4`；CANVAS `14154:1795`（8 畫面）。首頁 frame `14154:3899`（canvas y888）、交付 `popup__main__change` `14154:3901`（y1776，內含 `兌換視窗`/`popup__main__swap` `14154:3914` 攤平對話框）。首頁計數器 node `I14154:3899;6007:2449`（x57,y52,295×100）。
 
 ---
